@@ -131,6 +131,37 @@ async function getItemFullText(userId: string, itemKey: string) {
   return chunks.join("\n\n");
 }
 
+const searchOutputSchema = z.object({
+  results: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      url: z.string(),
+    }),
+  ),
+});
+
+const fetchOutputSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  text: z.string(),
+  url: z.string(),
+  metadata: z.record(z.string(), z.any()).optional(),
+});
+
+const fileUriSchema = z.object({
+  download_url: z.string(),
+  file_id: z.string(),
+  mime_type: z.string().optional(),
+  file_name: z.string().optional(),
+});
+
+const fetchPdfOutputSchema = z.object({
+  file_uri: fileUriSchema,
+  id: z.string(),
+  attachment_id: z.string(),
+});
+
 const handler = createMcpHandler((server) => {
   server.registerTool(
     "search",
@@ -141,6 +172,7 @@ const handler = createMcpHandler((server) => {
       inputSchema: z.object({
         query: z.string().min(1).describe("Natural-language or keyword search query"),
       }),
+      outputSchema: searchOutputSchema,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -160,17 +192,20 @@ const handler = createMcpHandler((server) => {
         `/users/${encodeURIComponent(userId)}/items/top?${params.toString()}`,
       );
 
-      const results = items.map((item) => ({
-        id: item.key,
-        title: itemTitle(item),
-        url: itemUrl(userId, item.key),
-      }));
+      const structuredContent = {
+        results: items.map((item) => ({
+          id: item.key,
+          title: itemTitle(item),
+          url: itemUrl(userId, item.key),
+        })),
+      };
 
       return {
+        structuredContent,
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify({ results }),
+            text: JSON.stringify(structuredContent),
           },
         ],
       };
@@ -186,6 +221,7 @@ const handler = createMcpHandler((server) => {
       inputSchema: z.object({
         id: z.string().min(1).describe("Zotero item key returned by search"),
       }),
+      outputSchema: fetchOutputSchema,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -205,7 +241,7 @@ const handler = createMcpHandler((server) => {
         ? data.creators.map(creatorName).filter(Boolean)
         : [];
 
-      const payload = {
+      const structuredContent = {
         id,
         title: itemTitle(item),
         text,
@@ -226,10 +262,11 @@ const handler = createMcpHandler((server) => {
       };
 
       return {
+        structuredContent,
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify(payload),
+            text: JSON.stringify(structuredContent),
           },
         ],
       };
@@ -245,6 +282,7 @@ const handler = createMcpHandler((server) => {
       inputSchema: z.object({
         id: z.string().min(1).describe("Zotero parent item key or PDF attachment key"),
       }),
+      outputSchema: fetchPdfOutputSchema,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -280,21 +318,18 @@ const handler = createMcpHandler((server) => {
         file_name: filename,
       };
 
+      const structuredContent = {
+        file_uri: fileUri,
+        id,
+        attachment_id: attachmentKey,
+      };
+
       return {
-        structuredContent: {
-          file_uri: fileUri,
-          id,
-          attachment_id: attachmentKey,
-        },
+        structuredContent,
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify({
-              id,
-              attachment_id: attachmentKey,
-              filename,
-              mime_type: "application/pdf",
-            }),
+            text: JSON.stringify(structuredContent),
           },
           {
             type: "resource_link" as const,
@@ -311,7 +346,7 @@ const handler = createMcpHandler((server) => {
 }, {
   serverInfo: {
     name: "Zotero Cloud",
-    version: "0.4.1",
+    version: "0.4.2",
   },
 });
 
