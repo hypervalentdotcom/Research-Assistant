@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 
@@ -50,6 +51,58 @@ function itemUrl(userId: string, key: string) {
   return `${ZOTERO_API}/users/${encodeURIComponent(userId)}/items/${encodeURIComponent(key)}`;
 }
 
+function publicBaseUrl() {
+  const configured = process.env.PUBLIC_BASE_URL?.replace(/\/$/, "");
+  if (configured) return configured;
+
+  const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+  if (vercelHost) return `https://${vercelHost.replace(/^https?:\/\//, "").replace(/\/$/, "")}`;
+
+  return "http://localhost:3000";
+}
+
+function signDownload(attachmentKey: string, expiresAt: number) {
+  const { apiKey } = env();
+  return createHmac("sha256", apiKey)
+    .update(`${attachmentKey}:${expiresAt}`)
+    .digest("hex");
+}
+
+function isStoredPdf(item: any) {
+  const data = item?.data ?? {};
+  const filename = String(data.filename || "");
+  const isPdf = data.contentType === "application/pdf" || filename.toLowerCase().endsWith(".pdf");
+  const isStored = data.linkMode === "imported_file" || data.linkMode === "imported_url";
+  return data.itemType === "attachment" && isPdf && isStored;
+}
+
+async function getPdfAttachment(userId: string, itemKey: string) {
+  const item: any = await zoteroJson(
+    `/users/${encodeURIComponent(userId)}/items/${encodeURIComponent(itemKey)}`,
+  );
+
+  if (isStoredPdf(item)) return item;
+
+  const children: any[] = await zoteroJson(
+    `/users/${encodeURIComponent(userId)}/items/${encodeURIComponent(itemKey)}/children?limit=100`,
+  );
+
+  const candidates = children.filter(isStoredPdf);
+  candidates.sort((a, b) => {
+    const score = (entry: any) => {
+      const data = entry?.data ?? {};
+      let value = 0;
+      if (data.contentType === "application/pdf") value += 4;
+      if (data.linkMode === "imported_file") value += 2;
+      if (data.filename) value += 1;
+      return value;
+    };
+    return score(b) - score(a);
+  });
+
+  return candidates[0] ?? null;
+}
+
 async function getItemFullText(userId: string, itemKey: string) {
   const children: any[] = await zoteroJson(
     `/users/${encodeURIComponent(userId)}/items/${encodeURIComponent(itemKey)}/children?limit=100`,
@@ -84,7 +137,7 @@ const handler = createMcpHandler((server) => {
     {
       title: "Search Zotero Cloud",
       description:
-        "Use this when you need to search the user's Zotero Cloud library by title, author, metadata, notes, or indexed full text.",
+        "Use this when you need to search the user's Zotero Cloud library by title, author, metadata, notes, or indexed full-text content of attachments.",
       inputSchema: z.object({
         query: z.string().min(1).describe("Natural-language or keyword search query"),
       }),
@@ -129,7 +182,7 @@ const handler = createMcpHandler((server) => {
     {
       title: "Fetch Zotero Item",
       description:
-        "Use this when you need the metadata and indexed attachment text for a specific Zotero item returned by search.",
+        "Use this after search when you need the metadata and indexed full text for a specific Zotero item.",
       inputSchema: z.object({
         id: z.string().min(1).describe("Zotero item key returned by search"),
       }),
@@ -182,10 +235,72 @@ const handler = createMcpHandler((server) => {
       };
     },
   );
+
+  server.registerTool(
+    "fetch_pdf",
+    {
+      title: "Fetch Zotero PDF",
+      description:
+        "Use this after search when you need the original stored PDF attachment for a Zotero item as a transferable file, for example to save it to Google Drive.",
+      inputSchema: z.object({
+        id: z.string().min(1).describe("Zotero parent item key or PDF attachment key"),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: true,
+        idempotentHint: true,
+      },
+    },
+    async ({ id }) => {
+      const { userId } = env();
+      const attachment: any = await getPdfAttachment(userId, id);
+
+      if (!attachment) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: "No stored PDF attachment is available for this Zotero item. Linked local files cannot be transferred through Zotero Cloud.",
+            },
+          ],
+        };
+      }
+
+      const attachmentKey = attachment.key;
+      const filename = attachment?.data?.filename || `${attachmentKey}.pdf`;
+      const expiresAt = Math.floor(Date.now() / 1000) + 15 * 60;
+      const signature = signDownload(attachmentKey, expiresAt);
+      const downloadUrl = `${publicBaseUrl()}/api/file/${encodeURIComponent(attachmentKey)}?exp=${expiresAt}&sig=${signature}`;
+
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify({
+              id,
+              attachment_id: attachmentKey,
+              filename,
+              mime_type: "application/pdf",
+            }),
+          },
+          {
+            type: "resource_link" as const,
+            uri: downloadUrl,
+            name: filename,
+            title: filename,
+            description: "Original PDF attachment stored in Zotero Cloud",
+            mimeType: "application/pdf",
+          },
+        ],
+      };
+    },
+  );
 }, {
   serverInfo: {
     name: "Zotero Cloud",
-    version: "0.3.0",
+    version: "0.4.0",
   },
 });
 
