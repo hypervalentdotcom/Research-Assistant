@@ -273,8 +273,19 @@ const handler = createMcpHandler((server) => {
       const expiresAt = Math.floor(Date.now() / 1000) + 15 * 60;
       const signature = signDownload(attachmentKey, expiresAt);
       const downloadUrl = `${publicBaseUrl()}/api/file/${encodeURIComponent(attachmentKey)}?exp=${expiresAt}&sig=${signature}`;
+      const fileUri = {
+        download_url: downloadUrl,
+        file_id: `zotero:${attachmentKey}`,
+        mime_type: "application/pdf",
+        file_name: filename,
+      };
 
       return {
+        structuredContent: {
+          file_uri: fileUri,
+          id,
+          attachment_id: attachmentKey,
+        },
         content: [
           {
             type: "text" as const,
@@ -300,7 +311,7 @@ const handler = createMcpHandler((server) => {
 }, {
   serverInfo: {
     name: "Zotero Cloud",
-    version: "0.4.0",
+    version: "0.4.1",
   },
 });
 
