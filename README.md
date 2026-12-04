@@ -9,6 +9,10 @@ The production branch intentionally exposes no Google Drive, OAuth, edit, import
 - `search`: searches Zotero metadata, notes, and indexed full text using `qmode=everything`.
 - `fetch`: retrieves one Zotero item, its metadata, abstract, and indexed full text from child attachments when available.
 - `fetch_pdf`: returns the original stored Zotero PDF through a short-lived signed download URL. This is read-only and optional; it does not upload anywhere.
+- `cite`: formatted bibliography entries or in-text citations for up to 50 items, in any CSL style (default `american-chemical-society`).
+- `get_annotations`: the user's PDF annotations (highlighted text, comment, page, colour) and child notes for an item.
+- `list_collections` / `list_collection_items`: browse collections and their items, most recently added first.
+- `lookup_doi`: checks whether a DOI is already in the library (matches the DOI field, `Extra`, or a doi.org URL).
 
 For normal research/context use, ChatGPT should use `search` first and then `fetch` on the relevant item. `fetch` is the tool that provides the article text context when Zotero has indexed the attachment.
 
