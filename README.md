@@ -25,7 +25,10 @@ Create these variables in Vercel. Never commit them to GitHub.
 ```text
 ZOTERO_API_KEY=your_read_only_key
 ZOTERO_USER_ID=your_numeric_user_id
+MCP_ACCESS_TOKEN=at_least_32_random_characters
 ```
+
+Generate the access token with `openssl rand -hex 32`. Without it, `/api/mcp` answers 503 (fail closed).
 
 Optional:
 
@@ -63,7 +66,13 @@ https://YOUR-VERCEL-DOMAIN/api/mcp
 
 ## Add to ChatGPT
 
-Create or edit the custom MCP app in ChatGPT and use the production `/api/mcp` URL.
+Create or edit the custom MCP app in ChatGPT (or a custom connector in Claude) and use the production URL with the token:
+
+```text
+https://YOUR-VERCEL-DOMAIN/api/mcp?token=YOUR_MCP_ACCESS_TOKEN
+```
+
+Clients that support custom headers can send `Authorization: Bearer YOUR_MCP_ACCESS_TOKEN` instead. Any request without a valid token gets 401.
 
 Suggested app name: **Zotero Cloud**.
 
@@ -76,3 +85,4 @@ After changing MCP tools or metadata, refresh/re-analyze the app in ChatGPT so i
 - Prefer a dedicated Zotero key with read-only library access.
 - Revoke and replace any API key that has been shared in plaintext.
 - Production `main` is intentionally read-only.
+- `/api/mcp` requires `MCP_ACCESS_TOKEN`. Treat the connector URL as a password; rotate the token in Vercel if it leaks. This is a stopgap until OAuth is added.
