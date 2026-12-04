@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 
@@ -350,4 +350,37 @@ const handler = createMcpHandler((server) => {
   },
 });
 
-export { handler as GET, handler as POST };
+function providedToken(request: Request) {
+  const fromQuery = new URL(request.url).searchParams.get("token");
+  if (fromQuery) return fromQuery;
+  const authorization = request.headers.get("authorization") || "";
+  const match = authorization.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : "";
+}
+
+function sameToken(actual: string, expected: string) {
+  // Hash both sides so the comparison is constant-time regardless of length.
+  const a = createHash("sha256").update(actual).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
+}
+
+async function protectedHandler(request: Request) {
+  const expected = process.env.MCP_ACCESS_TOKEN;
+
+  // Fail closed: without a configured token the endpoint stays shut.
+  if (!expected || expected.length < 32) {
+    return new Response("MCP endpoint is not configured", { status: 503 });
+  }
+
+  if (!sameToken(providedToken(request), expected)) {
+    return new Response("Unauthorized", {
+      status: 401,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
+  return handler(request);
+}
+
+export { protectedHandler as GET, protectedHandler as POST, protectedHandler as DELETE };
