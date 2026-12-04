@@ -162,6 +162,73 @@ const fetchPdfOutputSchema = z.object({
   attachment_id: z.string(),
 });
 
+const ITEM_KEY = /^[A-Z0-9]{8}$/;
+const itemKeySchema = z.string().regex(ITEM_KEY, "Zotero keys are 8 uppercase letters or digits");
+const MAX_ANNOTATION_ATTACHMENTS = 10;
+
+function htmlToText(html: string) {
+  return html
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function normalizeDoi(value: string) {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^(https?:\/\/)?(dx\.)?doi\.org\//, "")
+    .replace(/^doi:\s*/, "");
+}
+
+function itemDois(item: any) {
+  const data = item?.data ?? {};
+  const found: string[] = [];
+  if (typeof data.DOI === "string" && data.DOI) found.push(normalizeDoi(data.DOI));
+  const extra = typeof data.extra === "string" ? data.extra : "";
+  for (const match of extra.matchAll(/DOI:\s*(\S+)/gi)) found.push(normalizeDoi(match[1]));
+  if (typeof data.url === "string" && /doi\.org\//i.test(data.url)) found.push(normalizeDoi(data.url));
+  return found;
+}
+
+function itemSummary(userId: string, item: any) {
+  const data = item?.data ?? {};
+  return {
+    id: item.key,
+    title: itemTitle(item),
+    itemType: data.itemType,
+    creators: Array.isArray(data.creators) ? data.creators.map(creatorName).filter(Boolean) : [],
+    date: data.date,
+    publicationTitle: data.publicationTitle,
+    DOI: data.DOI,
+    url: itemUrl(userId, item.key),
+  };
+}
+
+function jsonResult(structuredContent: Record<string, unknown>) {
+  return {
+    structuredContent,
+    content: [{ type: "text" as const, text: JSON.stringify(structuredContent) }],
+  };
+}
+
+const readOnly = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  openWorldHint: true,
+  idempotentHint: true,
+};
+
 const handler = createMcpHandler((server) => {
   server.registerTool(
     "search",
@@ -343,10 +410,234 @@ const handler = createMcpHandler((server) => {
       };
     },
   );
+  server.registerTool(
+    "cite",
+    {
+      title: "Cite Zotero Items",
+      description:
+        "Use this to produce a formatted bibliography or in-text citations for one or more Zotero items, in any CSL style (default: American Chemical Society).",
+      inputSchema: z.object({
+        ids: z.array(itemKeySchema).min(1).max(50).describe("Zotero item keys, in the desired order"),
+        style: z
+          .string()
+          .regex(/^[a-z0-9-]+$/)
+          .default("american-chemical-society")
+          .describe("CSL style id from zotero.org/styles, e.g. american-chemical-society, angewandte-chemie, nature, apa"),
+        format: z
+          .enum(["bibliography", "citation"])
+          .default("bibliography")
+          .describe("bibliography: full reference entries; citation: in-text citation markers"),
+      }),
+      outputSchema: z.object({
+        style: z.string(),
+        format: z.string(),
+        entries: z.array(z.object({ id: z.string(), text: z.string() })),
+      }),
+      annotations: readOnly,
+    },
+    async ({ ids, style, format }) => {
+      const { userId } = env();
+      const include = format === "citation" ? "citation" : "bib";
+      const params = new URLSearchParams({
+        itemKey: ids.join(","),
+        include,
+        style,
+        linkwrap: "0",
+        limit: "50",
+      });
+      const items: any[] = await zoteroJson(`/users/${encodeURIComponent(userId)}/items?${params.toString()}`);
+      const byKey = new Map(items.map((item) => [item.key, item]));
+      const entries = ids
+        .filter((id) => byKey.has(id))
+        .map((id) => {
+          const text = htmlToText(String(byKey.get(id)?.[include] ?? ""));
+          // Each item is rendered on its own, so drop the meaningless "(1)" / "[1]" / "1." prefix.
+          return { id, text: include === "bib" ? text.replace(/^(\(\d+\)|\[\d+\]|\d+\.)\s+/, "") : text };
+        });
+
+      return jsonResult({ style, format, entries });
+    },
+  );
+
+  server.registerTool(
+    "get_annotations",
+    {
+      title: "Get Zotero Annotations and Notes",
+      description:
+        "Use this to read the user's own highlights, comments and notes on a Zotero item: PDF annotations (highlighted text, comment, page) and child notes.",
+      inputSchema: z.object({
+        id: itemKeySchema.describe("Zotero parent item key returned by search"),
+      }),
+      outputSchema: z.object({
+        id: z.string(),
+        title: z.string(),
+        notes: z.array(z.object({ id: z.string(), text: z.string() })),
+        annotations: z.array(
+          z.object({
+            id: z.string(),
+            attachment_id: z.string(),
+            type: z.string().optional(),
+            page: z.string().optional(),
+            text: z.string().optional(),
+            comment: z.string().optional(),
+            color: z.string().optional(),
+            tags: z.array(z.string()),
+          }),
+        ),
+      }),
+      annotations: readOnly,
+    },
+    async ({ id }) => {
+      const { userId } = env();
+      const base = `/users/${encodeURIComponent(userId)}/items`;
+      const item: any = await zoteroJson(`${base}/${id}`);
+      const children: any[] = await zoteroJson(`${base}/${id}/children?limit=100`);
+
+      const notes = children
+        .filter((child) => child?.data?.itemType === "note")
+        .map((child) => ({ id: child.key, text: htmlToText(String(child.data.note || "")) }));
+
+      const attachments = children
+        .filter((child) => child?.data?.itemType === "attachment")
+        .slice(0, MAX_ANNOTATION_ATTACHMENTS);
+
+      const annotations: any[] = [];
+      for (const attachment of attachments) {
+        const rows: any[] = await zoteroJson(
+          `${base}/${attachment.key}/children?itemType=annotation&limit=100`,
+        ).catch(() => []);
+        for (const row of rows) {
+          const data = row?.data ?? {};
+          if (data.itemType !== "annotation") continue;
+          annotations.push({
+            id: row.key,
+            attachment_id: attachment.key,
+            type: data.annotationType,
+            page: data.annotationPageLabel,
+            text: data.annotationText || undefined,
+            comment: data.annotationComment || undefined,
+            color: data.annotationColor,
+            tags: Array.isArray(data.tags) ? data.tags.map((tag: any) => tag?.tag).filter(Boolean) : [],
+          });
+        }
+      }
+
+      annotations.sort((a, b) => (Number(a.page) || 0) - (Number(b.page) || 0));
+
+      return jsonResult({ id, title: itemTitle(item), notes, annotations });
+    },
+  );
+
+  server.registerTool(
+    "list_collections",
+    {
+      title: "List Zotero Collections",
+      description: "Use this to see the user's Zotero collections (folders), with their parent and item count.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        collections: z.array(
+          z.object({
+            id: z.string(),
+            name: z.string(),
+            parent_id: z.string().optional(),
+            item_count: z.number().optional(),
+          }),
+        ),
+      }),
+      annotations: readOnly,
+    },
+    async () => {
+      const { userId } = env();
+      const collections: any[] = [];
+      for (let start = 0; start < 1000; start += 100) {
+        const page: any[] = await zoteroJson(
+          `/users/${encodeURIComponent(userId)}/collections?limit=100&start=${start}&sort=title`,
+        );
+        collections.push(...page);
+        if (page.length < 100) break;
+      }
+
+      return jsonResult({
+        collections: collections.map((collection) => ({
+          id: collection.key,
+          name: collection?.data?.name ?? "",
+          parent_id: collection?.data?.parentCollection || undefined,
+          item_count: collection?.meta?.numItems,
+        })),
+      });
+    },
+  );
+
+  server.registerTool(
+    "list_collection_items",
+    {
+      title: "List Items in a Zotero Collection",
+      description:
+        "Use this after list_collections to list the top-level items of one collection, most recently added first.",
+      inputSchema: z.object({
+        collection_id: itemKeySchema.describe("Collection key returned by list_collections"),
+        limit: z.number().int().min(1).max(100).default(50),
+        start: z.number().int().min(0).default(0).describe("Offset for paging"),
+      }),
+      outputSchema: z.object({
+        collection_id: z.string(),
+        results: z.array(z.record(z.string(), z.any())),
+      }),
+      annotations: readOnly,
+    },
+    async ({ collection_id, limit, start }) => {
+      const { userId } = env();
+      const params = new URLSearchParams({
+        limit: String(limit),
+        start: String(start),
+        sort: "dateAdded",
+        direction: "desc",
+      });
+      const items: any[] = await zoteroJson(
+        `/users/${encodeURIComponent(userId)}/collections/${collection_id}/items/top?${params.toString()}`,
+      );
+
+      return jsonResult({ collection_id, results: items.map((item) => itemSummary(userId, item)) });
+    },
+  );
+
+  server.registerTool(
+    "lookup_doi",
+    {
+      title: "Look Up a DOI in Zotero",
+      description:
+        "Use this to check whether an article (by DOI) is already in the user's Zotero library, before suggesting to add it.",
+      inputSchema: z.object({
+        doi: z.string().min(3).max(300).describe("DOI, with or without https://doi.org/ prefix"),
+      }),
+      outputSchema: z.object({
+        doi: z.string(),
+        found: z.boolean(),
+        results: z.array(z.record(z.string(), z.any())),
+      }),
+      annotations: readOnly,
+    },
+    async ({ doi }) => {
+      const { userId } = env();
+      const wanted = normalizeDoi(doi);
+      const params = new URLSearchParams({ q: wanted, qmode: "everything", limit: "25" });
+      const items: any[] = await zoteroJson(
+        `/users/${encodeURIComponent(userId)}/items/top?${params.toString()}`,
+      );
+      const matches = items.filter((item) => itemDois(item).includes(wanted));
+
+      return jsonResult({
+        doi: wanted,
+        found: matches.length > 0,
+        results: matches.map((item) => itemSummary(userId, item)),
+      });
+    },
+  );
+
 }, {
   serverInfo: {
     name: "Zotero Cloud",
-    version: "0.5.1",
+    version: "0.6.0",
   },
 });
 
