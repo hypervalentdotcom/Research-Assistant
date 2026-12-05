@@ -2,7 +2,7 @@
 
 Private, read-only MCP connector for a Zotero Cloud library, designed for ChatGPT and deployed on Vercel.
 
-The production branch intentionally exposes no Google Drive, OAuth, edit, import, delete, or Zotero write operations. The previous Drive experiment is preserved separately on the `drive-experiment` branch.
+The production branch intentionally exposes no Google Drive, edit, import, delete, or Zotero write operations. The previous Drive experiment is preserved separately on the `drive-experiment` branch.
 
 ## Tools
 
@@ -33,6 +33,13 @@ MCP_ACCESS_TOKEN=at_least_32_random_characters
 ```
 
 Generate the access token with `openssl rand -hex 32`. Without it, `/api/mcp` answers 503 (fail closed).
+
+Optional for OAuth:
+
+```text
+OAUTH_PASSWORD=login_password_at_least_12_chars   # default: MCP_ACCESS_TOKEN
+OAUTH_SECRET=at_least_32_random_characters        # default: derived from MCP_ACCESS_TOKEN
+```
 
 Optional:
 
@@ -68,15 +75,33 @@ The production MCP endpoint is expected at:
 https://YOUR-VERCEL-DOMAIN/api/mcp
 ```
 
-## Add to ChatGPT
+## Connect a client
 
-Create or edit the custom MCP app in ChatGPT (or a custom connector in Claude) and use the production URL with the token:
+### OAuth (recommended)
+
+Add the plain URL, without token, as a custom connector in Claude or ChatGPT:
+
+```text
+https://YOUR-VERCEL-DOMAIN/api/mcp
+```
+
+The client discovers the OAuth server, registers itself and opens a login page. The password is `OAUTH_PASSWORD` if set, otherwise `MCP_ACCESS_TOKEN`. Access tokens last 1 hour and are renewed silently with a refresh token (90 days, renewed on each use), so the login is a one-time step.
+
+Endpoints (MCP authorization spec, OAuth 2.1 with PKCE S256 and dynamic client registration):
+
+- `/.well-known/oauth-protected-resource/api/mcp` (RFC 9728)
+- `/.well-known/oauth-authorization-server` (RFC 8414), also served at `/.well-known/openid-configuration`
+- `/oauth/register` (RFC 7591), `/oauth/authorize`, `/oauth/token`
+
+The server is stateless: clients, codes and tokens are HMAC-signed with a key derived from `OAUTH_SECRET`, or from `MCP_ACCESS_TOKEN` when unset. Rotating that secret revokes every OAuth client and token at once. OAuth access tokens are only accepted in the `Authorization` header.
+
+### Static token (legacy, still supported)
 
 ```text
 https://YOUR-VERCEL-DOMAIN/api/mcp?token=YOUR_MCP_ACCESS_TOKEN
 ```
 
-Clients that support custom headers can send `Authorization: Bearer YOUR_MCP_ACCESS_TOKEN` instead. Any request without a valid token gets 401.
+or `Authorization: Bearer YOUR_MCP_ACCESS_TOKEN`. Any request without a valid credential gets 401 with a `WWW-Authenticate` header pointing to the OAuth metadata.
 
 Suggested app name: **Zotero Cloud**.
 
@@ -89,4 +114,4 @@ After changing MCP tools or metadata, refresh/re-analyze the app in ChatGPT so i
 - Prefer a dedicated Zotero key with read-only library access.
 - Revoke and replace any API key that has been shared in plaintext.
 - Production `main` is intentionally read-only.
-- `/api/mcp` requires `MCP_ACCESS_TOKEN`. Treat the connector URL as a password; rotate the token in Vercel if it leaks. This is a stopgap until OAuth is added.
+- `/api/mcp` requires `MCP_ACCESS_TOKEN`. Treat a `?token=` connector URL as a password; rotate the token in Vercel if it leaks. Prefer OAuth.
