@@ -1,6 +1,25 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
+import {
+  type Work,
+  crossrefByDoi,
+  europePmcByDoi,
+  europePmcFullText,
+  europePmcSearch,
+  formatAngewandte,
+  fromCrossref,
+  mergeWorks,
+  openAlexByDoi,
+  openAlexByIds,
+  openAlexCiting,
+  openAlexSearch,
+  pubchemCid,
+  pubchemInfo,
+  sourceStatus,
+  springerOpenAccessFullText,
+  unpaywall,
+} from "../../../lib/literature";
 import { resourceMetadataUrl, verifyAccessToken } from "../../../lib/oauth";
 
 const ZOTERO_API = "https://api.zotero.org";
@@ -416,13 +435,13 @@ const handler = createMcpHandler((server) => {
     {
       title: "Cite Zotero Items",
       description:
-        "Use this to produce a formatted bibliography or in-text citations for one or more Zotero items, in any CSL style (default: American Chemical Society).",
+        "Use this to produce a formatted bibliography or in-text citations for one or more Zotero items, in any CSL style (default: Angewandte Chemie).",
       inputSchema: z.object({
         ids: z.array(itemKeySchema).min(1).max(50).describe("Zotero item keys, in the desired order"),
         style: z
           .string()
           .regex(/^[a-z0-9-]+$/)
-          .default("american-chemical-society")
+          .default("angewandte-chemie")
           .describe("CSL style id from zotero.org/styles, e.g. american-chemical-society, angewandte-chemie, nature, apa"),
         format: z
           .enum(["bibliography", "citation"])
@@ -621,11 +640,7 @@ const handler = createMcpHandler((server) => {
     async ({ doi }) => {
       const { userId } = env();
       const wanted = normalizeDoi(doi);
-      const params = new URLSearchParams({ q: wanted, qmode: "everything", limit: "25" });
-      const items: any[] = await zoteroJson(
-        `/users/${encodeURIComponent(userId)}/items/top?${params.toString()}`,
-      );
-      const matches = items.filter((item) => itemDois(item).includes(wanted));
+      const matches = await findDoiInZotero(userId, wanted);
 
       return jsonResult({
         doi: wanted,
@@ -635,12 +650,400 @@ const handler = createMcpHandler((server) => {
     },
   );
 
+  registerResearchTools(server);
 }, {
   serverInfo: {
     name: "Zotero Cloud",
-    version: "0.7.0",
+    version: "0.8.0",
   },
 });
+
+async function findDoiInZotero(userId: string, doi: string) {
+  const params = new URLSearchParams({ q: doi, qmode: "everything", limit: "25" });
+  const items: any[] = await zoteroJson(`/users/${encodeURIComponent(userId)}/items/top?${params.toString()}`);
+  return items.filter((item) => itemDois(item).includes(doi));
+}
+
+// Marks which works are already in the user's Zotero library (by DOI). Failures leave the flag unset.
+async function flagInZotero<T extends { doi?: string }>(works: T[], max = 15) {
+  const out = works.map((work) => ({ ...work, in_zotero: undefined as boolean | undefined, zotero_id: undefined as string | undefined }));
+  let userId: string;
+  try {
+    ({ userId } = env());
+  } catch {
+    return out;
+  }
+  await Promise.all(
+    out.slice(0, max).map(async (work) => {
+      if (!work.doi) return;
+      try {
+        const matches = await findDoiInZotero(userId, work.doi);
+        work.in_zotero = matches.length > 0;
+        work.zotero_id = matches[0]?.key;
+      } catch {
+        // Leave unknown.
+      }
+    }),
+  );
+  return out;
+}
+
+function truncate(text: string, max: number) {
+  return text.length > max ? `${text.slice(0, max)}\n\n[… truncated, ${text.length - max} more characters]` : text;
+}
+
+const doiSchema = z.string().min(3).max(300).describe("DOI, with or without https://doi.org/ prefix");
+
+const writeTool = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  openWorldHint: true,
+  idempotentHint: true,
+};
+
+function zoteroItemFromCrossref(message: any, collectionId?: string, tags: string[] = []) {
+  const work = fromCrossref(message);
+  const creators = (message?.author ?? []).map((a: any) =>
+    a?.family
+      ? { creatorType: "author", firstName: a.given || "", lastName: a.family }
+      : { creatorType: "author", name: a?.name || "" },
+  );
+  const date = message?.issued?.["date-parts"]?.[0]?.filter(Boolean).join("-") || (work.year ? String(work.year) : "");
+  const base: Record<string, unknown> = {
+    title: work.title,
+    creators,
+    date,
+    url: message?.URL || (work.doi ? `https://doi.org/${work.doi}` : ""),
+    abstractNote: work.abstract || "",
+    tags: tags.map((tag) => ({ tag })),
+    collections: collectionId ? [collectionId] : [],
+  };
+  switch (message?.type) {
+    case "book-chapter":
+      return { itemType: "bookSection", ...base, bookTitle: work.journal || "", publisher: message?.publisher || "", pages: work.pages || "", ISBN: message?.ISBN?.[0] || "", extra: `DOI: ${work.doi}` };
+    case "book":
+    case "monograph":
+    case "edited-book":
+      return { itemType: "book", ...base, publisher: message?.publisher || "", ISBN: message?.ISBN?.[0] || "", extra: `DOI: ${work.doi}` };
+    case "proceedings-article":
+      return { itemType: "conferencePaper", ...base, proceedingsTitle: work.journal || "", pages: work.pages || "", DOI: work.doi || "" };
+    case "posted-content":
+      return { itemType: "preprint", ...base, repository: message?.institution?.[0]?.name || message?.publisher || "", DOI: work.doi || "" };
+    default:
+      return {
+        itemType: "journalArticle",
+        ...base,
+        publicationTitle: work.journal || "",
+        journalAbbreviation: work.journal_abbrev || "",
+        volume: work.volume || "",
+        issue: work.issue || "",
+        pages: work.pages || "",
+        ISSN: message?.ISSN?.[0] || "",
+        DOI: work.doi || "",
+      };
+  }
+}
+
+function registerResearchTools(server: any) {
+  server.registerTool(
+    "lit_search",
+    {
+      title: "Search the Scientific Literature",
+      description:
+        "Use this to search the published literature (OpenAlex and Europe PMC, merged and de-duplicated by DOI). Each result says whether it is already in the user's Zotero library (in_zotero). Use zotero `search` instead to search only the user's own library.",
+      inputSchema: z.object({
+        query: z.string().min(2).describe("Keywords, e.g. 'enantioselective C–H activation palladium'"),
+        from_year: z.number().int().min(1800).max(2100).optional(),
+        to_year: z.number().int().min(1800).max(2100).optional(),
+        oa_only: z.boolean().default(false).describe("Only open access works"),
+        sort: z.enum(["relevance", "cited", "recent"]).default("relevance"),
+        limit: z.number().int().min(1).max(25).default(10),
+        sources: z
+          .array(z.enum(["openalex", "europepmc"]))
+          .min(1)
+          .default(["openalex", "europepmc"])
+          .describe("Europe PMC is strongest for biomedical and medicinal chemistry"),
+        check_zotero: z.boolean().default(true),
+      }),
+      annotations: readOnly,
+    },
+    async ({ query, from_year, to_year, oa_only, sort, limit, sources, check_zotero }: any) => {
+      const errors: string[] = [];
+      const lists = await Promise.all(
+        (sources as string[]).map((source) =>
+          (source === "openalex"
+            ? openAlexSearch({ query, from_year, to_year, oa_only, sort, limit })
+            : europePmcSearch({ query, from_year, to_year, oa_only, limit })
+          ).catch((error: Error) => {
+            errors.push(`${source}: ${error.message}`);
+            return [];
+          }),
+        ),
+      );
+      // Interleave the sources so each contributes to the top results, then merge duplicates.
+      const interleaved: Work[] = [];
+      for (let i = 0; i < Math.max(0, ...lists.map((list) => list.length)); i++) {
+        for (const list of lists) if (list[i]) interleaved.push(list[i]);
+      }
+      let results = mergeWorks([interleaved]);
+      if (sort === "cited") results.sort((a, b) => (b.cited_by ?? 0) - (a.cited_by ?? 0));
+      if (sort === "recent") results.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+      results = results.slice(0, limit);
+      const trimmed = results.map(({ abstract, ...rest }) => ({
+        ...rest,
+        abstract: abstract ? truncate(abstract, 600) : undefined,
+      }));
+      const final = check_zotero ? await flagInZotero(trimmed) : trimmed;
+      return jsonResult({ query, count: final.length, results: final, errors });
+    },
+  );
+
+  server.registerTool(
+    "lit_get",
+    {
+      title: "Get an Article by DOI",
+      description:
+        "Use this to get the full record of one article from its DOI: metadata (Crossref, OpenAlex, Europe PMC), abstract, citation count, open access status, a reference formatted in Angewandte Chemie style, and whether it is already in Zotero.",
+      inputSchema: z.object({ doi: doiSchema }),
+      annotations: readOnly,
+    },
+    async ({ doi }: any) => {
+      const wanted = normalizeDoi(doi);
+      const errors: string[] = [];
+      const guard = <T,>(name: string, promise: Promise<T>) =>
+        promise.catch((error: Error) => {
+          errors.push(`${name}: ${error.message}`);
+          return null;
+        });
+      const [crossref, openalex, epmc] = await Promise.all([
+        guard("crossref", crossrefByDoi(wanted)),
+        guard("openalex", openAlexByDoi(wanted)),
+        guard("europepmc", europePmcByDoi(wanted)),
+      ]);
+      const lists: Work[][] = [];
+      if (crossref) lists.push([fromCrossref(crossref)]);
+      if (openalex) lists.push([openalex.work]);
+      if (epmc) lists.push([epmc]);
+      if (!lists.length) {
+        return { isError: true, content: [{ type: "text" as const, text: `DOI not found: ${wanted}. ${errors.join(" ")}` }] };
+      }
+      const [work] = mergeWorks(lists);
+      const [flagged] = await flagInZotero([work]);
+      return jsonResult({
+        ...flagged,
+        reference_count: openalex?.raw?.referenced_works?.length ?? crossref?.["references-count"],
+        publisher: crossref?.publisher,
+        citation_angewandte: formatAngewandte(work),
+        errors,
+      });
+    },
+  );
+
+  server.registerTool(
+    "lit_citations",
+    {
+      title: "Citations of an Article",
+      description:
+        "Use this to follow the citation graph of an article (OpenAlex): 'citing' lists later works that cite it, 'references' lists the works it cites. Each result says whether it is already in Zotero.",
+      inputSchema: z.object({
+        doi: doiSchema,
+        direction: z.enum(["citing", "references"]).default("citing"),
+        sort: z.enum(["cited", "recent"]).default("cited").describe("Only applies to 'citing'"),
+        limit: z.number().int().min(1).max(50).default(20),
+      }),
+      annotations: readOnly,
+    },
+    async ({ doi, direction, sort, limit }: any) => {
+      const wanted = normalizeDoi(doi);
+      const found = await openAlexByDoi(wanted);
+      if (!found?.work.openalex_id) {
+        return { isError: true, content: [{ type: "text" as const, text: `DOI not found in OpenAlex: ${wanted}` }] };
+      }
+      let total: number;
+      let works: Work[];
+      if (direction === "citing") {
+        ({ total, works } = await openAlexCiting(found.work.openalex_id, limit, sort));
+      } else {
+        const ids: string[] = found.raw?.referenced_works ?? [];
+        total = ids.length;
+        works = await openAlexByIds(ids.slice(0, limit));
+      }
+      const slim = works.map(({ abstract, ...rest }) => rest);
+      return jsonResult({
+        doi: wanted,
+        title: found.work.title,
+        direction,
+        total,
+        results: await flagInZotero(slim, 25),
+      });
+    },
+  );
+
+  server.registerTool(
+    "lit_open_access",
+    {
+      title: "Find a Legal Open Access Copy",
+      description:
+        "Use this to find a legal, free version of an article (Unpaywall) and, when the article is open access in Europe PMC or the Springer Nature open access collection, to read its full text.",
+      inputSchema: z.object({
+        doi: doiSchema,
+        include_text: z.boolean().default(false).describe("Also return the open access full text when available"),
+        max_chars: z.number().int().min(2000).max(200000).default(60000),
+      }),
+      annotations: readOnly,
+    },
+    async ({ doi, include_text, max_chars }: any) => {
+      const wanted = normalizeDoi(doi);
+      const errors: string[] = [];
+      const upw: any = await unpaywall(wanted).catch((error: Error) => {
+        errors.push(`unpaywall: ${error.message}`);
+        return null;
+      });
+      const best = upw?.best_oa_location;
+      const locations = (upw?.oa_locations ?? []).slice(0, 5).map((loc: any) => ({
+        url: loc.url_for_pdf || loc.url,
+        pdf: Boolean(loc.url_for_pdf),
+        version: loc.version,
+        license: loc.license,
+        host_type: loc.host_type,
+        repository: loc.repository_institution,
+      }));
+
+      let full_text: { source: string; license?: string; text: string } | undefined;
+      if (include_text) {
+        const epmc = await europePmcByDoi(wanted).catch(() => null);
+        if (epmc?.pmcid && epmc.is_oa) {
+          const text = await europePmcFullText(epmc.pmcid).catch(() => null);
+          if (text) full_text = { source: `Europe PMC ${epmc.pmcid}`, text: truncate(text, max_chars) };
+        }
+        if (!full_text) {
+          const springer = await springerOpenAccessFullText(wanted).catch(() => null);
+          if (springer) full_text = { source: "Springer Nature Open Access API", license: springer.license, text: truncate(springer.text, max_chars) };
+        }
+        if (!full_text) errors.push("No open access full text available through Europe PMC or Springer Nature OA.");
+      }
+
+      return jsonResult({
+        doi: wanted,
+        title: upw?.title,
+        is_oa: upw?.is_oa ?? false,
+        oa_status: upw?.oa_status,
+        best: best
+          ? { url: best.url_for_pdf || best.url, pdf: Boolean(best.url_for_pdf), version: best.version, license: best.license, host_type: best.host_type }
+          : null,
+        locations,
+        full_text,
+        errors,
+      });
+    },
+  );
+
+  server.registerTool(
+    "substance_info",
+    {
+      title: "Substance Information (PubChem)",
+      description:
+        "Use this to look up a chemical substance in PubChem from a name, CAS number, SMILES, InChIKey or CID: identifiers, formula, masses, computed properties, melting/boiling point and density when reported, GHS hazard statements. GHS data is aggregated by PubChem from several notifiers, so it can list more hazards than one supplier's safety data sheet. For bioactivity use ChEMBL.",
+      inputSchema: z.object({
+        identifier: z.string().min(1).max(2000),
+        kind: z.enum(["auto", "name", "cas", "smiles", "inchikey", "cid"]).default("auto"),
+      }),
+      annotations: readOnly,
+    },
+    async ({ identifier, kind }: any) => {
+      const found = await pubchemCid(identifier, kind);
+      if (!found) {
+        return { isError: true, content: [{ type: "text" as const, text: `No PubChem compound found for "${identifier}".` }] };
+      }
+      return jsonResult({ query: identifier, resolved_as: found.resolved_as, ...(await pubchemInfo(found.cid)) });
+    },
+  );
+
+  server.registerTool(
+    "zotero_add",
+    {
+      title: "Add Articles to Zotero",
+      description:
+        "Use this when the user asks to save one or more articles (by DOI) to their Zotero library, optionally into a collection (key from list_collections) and with tags. Metadata comes from Crossref. DOIs already in the library are skipped, never duplicated. Only call it on the user's request.",
+      inputSchema: z.object({
+        dois: z.array(doiSchema).min(1).max(20),
+        collection_id: itemKeySchema.optional().describe("Collection key from list_collections"),
+        tags: z.array(z.string().min(1).max(100)).max(10).default([]),
+      }),
+      annotations: writeTool,
+    },
+    async ({ dois, collection_id, tags }: any) => {
+      const { userId } = env();
+      const writeKey = process.env.ZOTERO_WRITE_API_KEY;
+      if (!writeKey) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: "Adding to Zotero is disabled: ZOTERO_WRITE_API_KEY is not set on the server." }],
+        };
+      }
+      const added: any[] = [];
+      const skipped: any[] = [];
+      const failed: any[] = [];
+      const toCreate: { doi: string; item: any }[] = [];
+
+      for (const raw of dois as string[]) {
+        const doi = normalizeDoi(raw);
+        try {
+          const existing = await findDoiInZotero(userId, doi);
+          if (existing.length) {
+            skipped.push({ doi, reason: "already in Zotero", zotero_id: existing[0].key });
+            continue;
+          }
+          const message = await crossrefByDoi(doi);
+          if (!message) {
+            failed.push({ doi, reason: "DOI not found in Crossref" });
+            continue;
+          }
+          toCreate.push({ doi, item: zoteroItemFromCrossref(message, collection_id, tags) });
+        } catch (error: any) {
+          failed.push({ doi, reason: error.message });
+        }
+      }
+
+      if (toCreate.length) {
+        const response = await fetch(`${ZOTERO_API}/users/${encodeURIComponent(userId)}/items`, {
+          method: "POST",
+          headers: {
+            ...headers(writeKey),
+            "Content-Type": "application/json",
+            "Zotero-Write-Token": randomBytes(16).toString("hex"),
+          },
+          body: JSON.stringify(toCreate.map((entry) => entry.item)),
+          cache: "no-store",
+        });
+        const body: any = await response.json().catch(() => null);
+        if (!response.ok || !body) {
+          for (const entry of toCreate) failed.push({ doi: entry.doi, reason: `Zotero API ${response.status}` });
+        } else {
+          toCreate.forEach((entry, index) => {
+            const key = body.successful?.[index]?.key ?? body.success?.[index];
+            if (key) added.push({ doi: entry.doi, zotero_id: key, title: entry.item.title });
+            else failed.push({ doi: entry.doi, reason: JSON.stringify(body.failed?.[index] ?? "unknown error").slice(0, 300) });
+          });
+        }
+      }
+
+      return jsonResult({ added, skipped, failed, collection_id: collection_id ?? null });
+    },
+  );
+
+  server.registerTool(
+    "lit_sources",
+    {
+      title: "Literature Sources Status",
+      description:
+        "Use this to see which literature sources are active, which API keys are set, and which licensed databases are disabled and why.",
+      inputSchema: z.object({}),
+      annotations: readOnly,
+    },
+    async () => jsonResult(sourceStatus()),
+  );
+}
 
 function providedToken(request: Request) {
   const fromQuery = new URL(request.url).searchParams.get("token");

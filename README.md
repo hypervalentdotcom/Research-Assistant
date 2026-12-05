@@ -1,15 +1,27 @@
 # Zotero Cloud MCP
 
-Private, read-only MCP connector for a Zotero Cloud library, designed for ChatGPT and deployed on Vercel.
+Private MCP research assistant deployed on Vercel: it searches the open scholarly literature and the user's Zotero Cloud library, links the two, and can add references to Zotero.
 
-The production branch intentionally exposes no Google Drive, edit, import, delete, or Zotero write operations. The previous Drive experiment is preserved separately on the `drive-experiment` branch.
+The only write operation is `zotero_add` (creates items, never edits or deletes), and it stays disabled unless `ZOTERO_WRITE_API_KEY` is set. No Google Drive features. The previous Drive experiment is preserved separately on the `drive-experiment` branch.
 
-## Tools
+## Literature tools (open APIs only)
+
+- `lit_search`: searches OpenAlex and Europe PMC, merged and de-duplicated by DOI, with year range, open-access filter and sort (relevance, cited, recent). Each result says whether it is already in Zotero (`in_zotero`).
+- `lit_get`: full record for one DOI (Crossref + OpenAlex + Europe PMC), abstract, citation count, open access status, reference in Angewandte Chemie style, `in_zotero`.
+- `lit_citations`: citation graph from OpenAlex, `citing` (later works) or `references` (works it cites), flagged with `in_zotero`.
+- `lit_open_access`: legal open access copies from Unpaywall, and the full text when the article is open access in Europe PMC or the Springer Nature open access collection (CC BY).
+- `substance_info`: PubChem record from a name, CAS, SMILES, InChIKey or CID: identifiers, masses, properties, melting/boiling point, density, GHS hazard statements.
+- `zotero_add`: adds DOIs to the Zotero library (metadata from Crossref), optionally in a collection and with tags. Skips DOIs already present.
+- `lit_sources`: active sources, keys set, and disabled sources with the reason.
+
+Licensed databases are deliberately not wired: Elsevier (Scopus, ScienceDirect), Wiley TDM and Web of Science terms forbid passing their content through a third-party LLM; Springer Nature subscribed content is unclear (only the CC BY open access API is used); NIST WebBook has no API; SciFinder-n and Reaxys have no API access yet. They appear as disabled slots in `lit_sources`.
+
+## Zotero tools
 
 - `search`: searches Zotero metadata, notes, and indexed full text using `qmode=everything`.
 - `fetch`: retrieves one Zotero item, its metadata, abstract, and indexed full text from child attachments when available.
 - `fetch_pdf`: returns the original stored Zotero PDF through a short-lived signed download URL. This is read-only and optional; it does not upload anywhere.
-- `cite`: formatted bibliography entries or in-text citations for up to 50 items, in any CSL style (default `american-chemical-society`).
+- `cite`: formatted bibliography entries or in-text citations for up to 50 items, in any CSL style (default `angewandte-chemie`).
 - `get_annotations`: the user's PDF annotations (highlighted text, comment, page, colour) and child notes for an item.
 - `list_collections` / `list_collection_items`: browse collections and their items, most recently added first.
 - `lookup_doi`: checks whether a DOI is already in the library (matches the DOI field, `Extra`, or a doi.org URL).
@@ -45,6 +57,15 @@ Optional:
 
 ```text
 PUBLIC_BASE_URL=https://your-production-domain.example
+```
+
+Literature tools:
+
+```text
+CONTACT_EMAIL=you@example.org          # required by Unpaywall, also sent to Crossref (polite pool)
+OPENALEX_API_KEY=...                   # free key from openalex.org/settings/api ($1/day budget; without it a tiny shared budget)
+SPRINGER_API_KEY=...                   # optional, free key from dev.springernature.com (open access full text)
+ZOTERO_WRITE_API_KEY=...               # optional, Zotero key with write access, enables zotero_add
 ```
 
 ## Local development
@@ -113,5 +134,5 @@ After changing MCP tools or metadata, refresh/re-analyze the app in ChatGPT so i
 - Keep `ZOTERO_API_KEY` only in Vercel environment variables.
 - Prefer a dedicated Zotero key with read-only library access.
 - Revoke and replace any API key that has been shared in plaintext.
-- Production `main` is intentionally read-only.
+- Production `main` only writes to Zotero through `zotero_add`, and only when `ZOTERO_WRITE_API_KEY` is set. Use a separate key for it, so the main key can stay read-only.
 - `/api/mcp` requires `MCP_ACCESS_TOKEN`. Treat a `?token=` connector URL as a password; rotate the token in Vercel if it leaks. Prefer OAuth.
