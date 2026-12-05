@@ -3,7 +3,7 @@
 // Web of Science, SciFinder-n, Reaxys) are listed as disabled slots: their terms forbid
 // passing content through a third-party LLM, or we have no API access to test against.
 
-const UA = "ZoteroCloud-research/0.8 (private research assistant)";
+const UA = "Research-Assistant/0.8 (private research assistant)";
 const TIMEOUT_MS = 15000;
 const SLOW_TIMEOUT_MS = 30000; // Europe PMC "core" searches often take 10-20 s.
 

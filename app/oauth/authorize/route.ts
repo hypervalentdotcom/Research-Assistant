@@ -30,7 +30,7 @@ function escapeHtml(value: string) {
 function page(body: string, status = 200) {
   return new Response(
     `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Zotero Cloud · Connexion</title>
+<title>Research Assistant · Connexion</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:26rem;margin:4rem auto;padding:0 1rem;color:#222}
 h1{font-size:1.3rem}input{width:100%;padding:.6rem;font:inherit;box-sizing:border-box;margin:.4rem 0 1rem}
 button{padding:.6rem 1.2rem;font:inherit;cursor:pointer}.muted{color:#666;font-size:.9rem}.err{color:#b00020}</style>
@@ -40,7 +40,7 @@ button{padding:.6rem 1.2rem;font:inherit;cursor:pointer}.muted{color:#666;font-s
 }
 
 function errorPage(message: string, status = 400) {
-  return page(`<h1>Zotero Cloud</h1><p class="err">${escapeHtml(message)}</p>`, status);
+  return page(`<h1>Research Assistant</h1><p class="err">${escapeHtml(message)}</p>`, status);
 }
 
 function redirectWith(redirectUri: string, params: Record<string, string | undefined>) {
@@ -89,7 +89,7 @@ function loginForm(pending: Pending, clientName: string, error?: string) {
   );
   const host = new URL(pending.redirect_uri).host || pending.redirect_uri;
   return page(
-    `<h1>Autoriser l'accès à Zotero Cloud</h1>
+    `<h1>Autoriser l'accès à Research Assistant</h1>
 <p><strong>${escapeHtml(clientName)}</strong> demande un accès en lecture seule à ta bibliothèque Zotero.</p>
 <p class="muted">Retour vers : ${escapeHtml(host)}</p>
 ${error ? `<p class="err">${escapeHtml(error)}</p>` : ""}

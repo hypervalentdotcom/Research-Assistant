@@ -1,4 +1,4 @@
-# Zotero Cloud MCP
+# Research Assistant (MCP)
 
 Private MCP research assistant deployed on Vercel: it searches the open scholarly literature and the user's Zotero Cloud library, links the two, and can add references to Zotero.
 
@@ -124,7 +124,7 @@ https://YOUR-VERCEL-DOMAIN/api/mcp?token=YOUR_MCP_ACCESS_TOKEN
 
 or `Authorization: Bearer YOUR_MCP_ACCESS_TOKEN`. Any request without a valid credential gets 401 with a `WWW-Authenticate` header pointing to the OAuth metadata.
 
-Suggested app name: **Zotero Cloud**.
+Suggested app name: **Research Assistant**.
 
 After changing MCP tools or metadata, refresh/re-analyze the app in ChatGPT so it reloads the latest descriptors.
 
