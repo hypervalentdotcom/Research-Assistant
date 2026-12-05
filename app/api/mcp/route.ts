@@ -658,30 +658,34 @@ const handler = createMcpHandler((server) => {
   },
 });
 
-async function findDoiInZotero(userId: string, doi: string) {
-  // Zotero's quick search can miss a DOI containing "/" or "(": try several query forms and filter on the exact DOI.
-  const suffix = doi.includes("/") ? doi.slice(doi.indexOf("/") + 1) : doi;
-  const queries = Array.from(new Set([doi, suffix, doi.replace(/[/()]/g, " ").replace(/\s+/g, " ").trim()])).filter(Boolean);
-  const seen = new Map<string, any>();
-  for (const q of queries) {
-    for (const mode of ["everything", "titleCreatorYear"]) {
-      if (mode === "titleCreatorYear" && q === doi) continue;
-      const params = new URLSearchParams({ q, qmode: mode, limit: "50" });
-      const items: any[] = await zoteroJson(`/users/${encodeURIComponent(userId)}/items/top?${params.toString()}`);
-      for (const item of items) if (itemDois(item).includes(doi)) seen.set(item.key, item);
-    }
-    if (seen.size) break;
-  }
-  if (!seen.size) {
-    // Zotero quick search does not index the DOI field reliably: scan the library, newest first (bounded).
-    for (let start = 0; start < 1000 && !seen.size; start += 100) {
+// Zotero quick search does not index the DOI field, so DOIs are matched against the library itself.
+// One bounded scan (newest first, max 1000 top-level items) is cached for a short time and shared by all
+// lookups, to stay far below Zotero's rate limit.
+let doiIndexCache: { userId: string; at: number; entries: Map<string, any[]> } | null = null;
+let doiIndexPending: Promise<Map<string, any[]>> | null = null;
+
+async function loadDoiIndex(userId: string) {
+  if (doiIndexCache && doiIndexCache.userId === userId && Date.now() - doiIndexCache.at < 15_000) return doiIndexCache.entries;
+  if (doiIndexPending) return doiIndexPending;
+  doiIndexPending = (async () => {
+    const entries = new Map<string, any[]>();
+    for (let start = 0; start < 1000; start += 100) {
       const params = new URLSearchParams({ sort: "dateAdded", direction: "desc", limit: "100", start: String(start) });
       const items: any[] = await zoteroJson(`/users/${encodeURIComponent(userId)}/items/top?${params.toString()}`);
-      for (const item of items) if (itemDois(item).includes(doi)) seen.set(item.key, item);
+      for (const item of items) for (const doi of new Set(itemDois(item))) entries.set(doi, [...(entries.get(doi) ?? []), item]);
       if (items.length < 100) break;
     }
-  }
-  return Array.from(seen.values());
+    doiIndexCache = { userId, at: Date.now(), entries };
+    return entries;
+  })().finally(() => {
+    doiIndexPending = null;
+  });
+  return doiIndexPending;
+}
+
+async function findDoiInZotero(userId: string, doi: string) {
+  const index = await loadDoiIndex(userId);
+  return index.get(doi) ?? [];
 }
 
 // Marks which works are already in the user's Zotero library (by DOI). Failures leave the flag unset.
@@ -1044,6 +1048,7 @@ function registerResearchTools(server: any) {
           cache: "no-store",
         });
         const body: any = await response.json().catch(() => null);
+        doiIndexCache = null;
         if (!response.ok || !body) {
           for (const entry of toCreate) failed.push({ doi: entry.doi, reason: `Zotero API ${response.status}` });
         } else {
