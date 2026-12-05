@@ -2,7 +2,7 @@
 
 Private MCP research assistant deployed on Vercel: it searches the open scholarly literature and the user's Zotero Cloud library, links the two, and can add references to Zotero.
 
-The only write operation is `zotero_add` (creates items, never edits or deletes), and it stays disabled unless `ZOTERO_WRITE_API_KEY` is set. No Google Drive features. The previous Drive experiment is preserved separately on the `drive-experiment` branch.
+The only write operations are `zotero_add` (creates items, tagged `assistant-added`) and `zotero_trash` (moves to the Zotero trash only items carrying an `assistant-` tag, never a permanent delete), and it stays disabled unless `ZOTERO_WRITE_API_KEY` is set. No Google Drive features. The previous Drive experiment is preserved separately on the `drive-experiment` branch.
 
 ## Literature tools (open APIs only)
 
@@ -11,6 +11,7 @@ The only write operation is `zotero_add` (creates items, never edits or deletes)
 - `lit_citations`: citation graph from OpenAlex, `citing` (later works) or `references` (works it cites), flagged with `in_zotero`.
 - `lit_open_access`: legal open access copies from Unpaywall, and the full text when the article is open access in Europe PMC or the Springer Nature open access collection (CC BY).
 - `substance_info`: PubChem record from a name, CAS, SMILES, InChIKey or CID: identifiers, masses, properties, melting/boiling point, density, GHS hazard statements.
+- `zotero_trash`: moves an article added by the assistant (tag `assistant-*`) to the Zotero trash; refuses anything else.
 - `zotero_add`: adds DOIs to the Zotero library (metadata from Crossref), optionally in a collection and with tags. Skips DOIs already present.
 - `lit_sources`: active sources, keys set, and disabled sources with the reason.
 
@@ -134,5 +135,5 @@ After changing MCP tools or metadata, refresh/re-analyze the app in ChatGPT so i
 - Keep `ZOTERO_API_KEY` only in Vercel environment variables.
 - Prefer a dedicated Zotero key with read-only library access.
 - Revoke and replace any API key that has been shared in plaintext.
-- Production `main` only writes to Zotero through `zotero_add`, and only when `ZOTERO_WRITE_API_KEY` is set. Use a separate key for it, so the main key can stay read-only.
+- Production `main` only writes to Zotero through `zotero_add` and `zotero_trash` (the latter limited to `assistant-` tagged items), and only when `ZOTERO_WRITE_API_KEY` is set. Use a separate key for it, so the main key can stay read-only.
 - `/api/mcp` requires `MCP_ACCESS_TOKEN`. Treat a `?token=` connector URL as a password; rotate the token in Vercel if it leaks. Prefer OAuth.
