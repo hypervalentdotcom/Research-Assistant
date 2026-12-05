@@ -672,6 +672,15 @@ async function findDoiInZotero(userId: string, doi: string) {
     }
     if (seen.size) break;
   }
+  if (!seen.size) {
+    // Zotero quick search does not index the DOI field reliably: scan the library, newest first (bounded).
+    for (let start = 0; start < 1000 && !seen.size; start += 100) {
+      const params = new URLSearchParams({ sort: "dateAdded", direction: "desc", limit: "100", start: String(start) });
+      const items: any[] = await zoteroJson(`/users/${encodeURIComponent(userId)}/items/top?${params.toString()}`);
+      for (const item of items) if (itemDois(item).includes(doi)) seen.set(item.key, item);
+      if (items.length < 100) break;
+    }
+  }
   return Array.from(seen.values());
 }
 
