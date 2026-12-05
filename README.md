@@ -66,7 +66,7 @@ Optional variables, added the same way (then redeploy):
 
 | Variable | Use |
 | --- | --- |
-| `ZOTERO_WRITE_API_KEY` | Second Zotero key **with** write access. Enables `zotero_add` (adds items, never edits or deletes). |
+| `ZOTERO_WRITE_API_KEY` | Second Zotero key **with** write access. Enables `zotero_add` (adds items, tagged `assistant-added`) and `zotero_trash` (moves to the Zotero trash only items tagged `assistant-*`, never a permanent delete). |
 | `SPRINGER_API_KEY` | Free key from <https://dev.springernature.com>: full text of Springer Nature open access articles. |
 | `OAUTH_SECRET` | Signing key for OAuth tokens, 32+ characters (default: derived from `MCP_ACCESS_TOKEN`). |
 | `PUBLIC_BASE_URL` | Your custom domain, if you use one. |
@@ -120,6 +120,7 @@ library, links the two, formats citations, and can add references to Zotero.
 - `list_collections` / `list_collection_items`: browse collections
 - `lookup_doi`: is this DOI already in the library?
 - `zotero_add`: add DOIs to Zotero (optional, off without a write key)
+- `zotero_trash`: move an assistant-added article (tag `assistant-*`) to the Zotero trash; refuses anything else
 - `lit_sources`: active and disabled sources
 - Every literature result is flagged `in_zotero`
 - `skills/research-assistant/SKILL.md`: an optional skill (Agent Skills format)

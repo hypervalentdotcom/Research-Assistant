@@ -694,6 +694,9 @@ function truncate(text: string, max: number) {
 
 const doiSchema = z.string().min(3).max(300).describe("DOI, with or without https://doi.org/ prefix");
 
+// Every item created by zotero_add carries this tag; zotero_trash only touches items whose tag starts with "assistant-".
+const ASSISTANT_TAG = "assistant-added";
+
 const writeTool = {
   readOnlyHint: false,
   destructiveHint: false,
@@ -999,7 +1002,7 @@ function registerResearchTools(server: any) {
             failed.push({ doi, reason: "DOI not found in Crossref" });
             continue;
           }
-          toCreate.push({ doi, item: zoteroItemFromCrossref(message, collection_id, tags) });
+          toCreate.push({ doi, item: zoteroItemFromCrossref(message, collection_id, Array.from(new Set([...tags, ASSISTANT_TAG]))) });
         } catch (error: any) {
           failed.push({ doi, reason: error.message });
         }
@@ -1029,6 +1032,42 @@ function registerResearchTools(server: any) {
       }
 
       return jsonResult({ added, skipped, failed, collection_id: collection_id ?? null });
+    },
+  );
+
+  server.registerTool(
+    "zotero_trash",
+    {
+      title: "Move an Assistant-Added Article to the Zotero Trash",
+      description:
+        "Use this only when the user asks to delete an article that this assistant added (via zotero_add). It moves the item to the Zotero trash (recoverable, never a permanent delete) and refuses any item without a tag starting with 'assistant-' (zotero_add adds 'assistant-added'). Other library items cannot be touched.",
+      inputSchema: z.object({ item_id: itemKeySchema.describe("Item key from search or zotero_add") }),
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: true },
+    },
+    async ({ item_id }: any) => {
+      const { userId } = env();
+      const writeKey = process.env.ZOTERO_WRITE_API_KEY;
+      const fail = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
+      if (!writeKey) return fail("Trashing is disabled: ZOTERO_WRITE_API_KEY is not set on the server.");
+      const url = `${ZOTERO_API}/users/${encodeURIComponent(userId)}/items/${encodeURIComponent(item_id)}`;
+      const got = await fetch(url, { headers: headers(writeKey), cache: "no-store" });
+      if (!got.ok) return fail(`Item not found (Zotero API ${got.status}).`);
+      const item: any = await got.json().catch(() => null);
+      const data = item?.data;
+      const version = data?.version ?? item?.version;
+      const tags: string[] = Array.isArray(data?.tags) ? data.tags.map((t: any) => String(t?.tag ?? "")) : [];
+      if (!data || data.itemType === "attachment" || data.itemType === "note") return fail("Only top-level articles can be trashed.");
+      if (!tags.some((t) => t.startsWith("assistant-"))) {
+        return fail("Refused: this item has no 'assistant-' tag, so it was not added by the assistant. Delete it in Zotero yourself.");
+      }
+      const patched = await fetch(url, {
+        method: "PATCH",
+        headers: { ...headers(writeKey), "Content-Type": "application/json", "If-Unmodified-Since-Version": String(version) },
+        body: JSON.stringify({ deleted: 1 }),
+        cache: "no-store",
+      });
+      if (!patched.ok) return fail(`Zotero API ${patched.status} while trashing.`);
+      return jsonResult({ trashed: item_id, title: data.title ?? null, recoverable: "Zotero trash" });
     },
   );
 
