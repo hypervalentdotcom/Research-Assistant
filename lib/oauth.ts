@@ -120,7 +120,7 @@ export function authorizationServerMetadata(request: Request) {
     grant_types_supported: ["authorization_code", "refresh_token"],
     token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
     code_challenge_methods_supported: ["S256"],
-    service_documentation: "https://github.com/hypervalentdotcom/ZoteroCloud",
+    service_documentation: "https://github.com/hypervalentdotcom/Research-Assistant",
   };
 }
 
@@ -130,7 +130,7 @@ export function protectedResourceMetadata(request: Request) {
     authorization_servers: [origin(request)],
     scopes_supported: [SCOPE],
     bearer_methods_supported: ["header"],
-    resource_name: "Zotero Cloud",
+    resource_name: "Research Assistant",
   };
 }
 

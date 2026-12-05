@@ -1,6 +1,6 @@
 {
-  "name": "zotero-cloud-mcp",
-  "version": "0.8.0",
+  "name": "research-assistant-mcp",
+  "version": "0.8.1",
   "private": true,
   "type": "module",
   "scripts": {

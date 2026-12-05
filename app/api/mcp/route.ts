@@ -653,8 +653,8 @@ const handler = createMcpHandler((server) => {
   registerResearchTools(server);
 }, {
   serverInfo: {
-    name: "Zotero Cloud",
-    version: "0.8.0",
+    name: "Research Assistant",
+    version: "0.8.1",
   },
 });
 
@@ -1076,7 +1076,7 @@ async function protectedHandler(request: Request) {
 
   if (!authorized) {
     const challenge = [
-      'Bearer realm="Zotero Cloud"',
+      'Bearer realm="Research Assistant"',
       `resource_metadata="${resourceMetadataUrl(request)}"`,
       'scope="zotero:read"',
       ...(token ? ['error="invalid_token"'] : []),
