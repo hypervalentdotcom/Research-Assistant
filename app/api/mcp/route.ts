@@ -659,9 +659,20 @@ const handler = createMcpHandler((server) => {
 });
 
 async function findDoiInZotero(userId: string, doi: string) {
-  const params = new URLSearchParams({ q: doi, qmode: "everything", limit: "25" });
-  const items: any[] = await zoteroJson(`/users/${encodeURIComponent(userId)}/items/top?${params.toString()}`);
-  return items.filter((item) => itemDois(item).includes(doi));
+  // Zotero's quick search can miss a DOI containing "/" or "(": try several query forms and filter on the exact DOI.
+  const suffix = doi.includes("/") ? doi.slice(doi.indexOf("/") + 1) : doi;
+  const queries = Array.from(new Set([doi, suffix, doi.replace(/[/()]/g, " ").replace(/\s+/g, " ").trim()])).filter(Boolean);
+  const seen = new Map<string, any>();
+  for (const q of queries) {
+    for (const mode of ["everything", "titleCreatorYear"]) {
+      if (mode === "titleCreatorYear" && q === doi) continue;
+      const params = new URLSearchParams({ q, qmode: mode, limit: "50" });
+      const items: any[] = await zoteroJson(`/users/${encodeURIComponent(userId)}/items/top?${params.toString()}`);
+      for (const item of items) if (itemDois(item).includes(doi)) seen.set(item.key, item);
+    }
+    if (seen.size) break;
+  }
+  return Array.from(seen.values());
 }
 
 // Marks which works are already in the user's Zotero library (by DOI). Failures leave the flag unset.
@@ -991,6 +1002,10 @@ function registerResearchTools(server: any) {
 
       for (const raw of dois as string[]) {
         const doi = normalizeDoi(raw);
+        if (toCreate.some((entry) => entry.doi === doi)) {
+          skipped.push({ doi, reason: "duplicate in this request" });
+          continue;
+        }
         try {
           const existing = await findDoiInZotero(userId, doi);
           if (existing.length) {
