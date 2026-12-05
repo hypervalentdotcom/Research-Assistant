@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
+import { resourceMetadataUrl, verifyAccessToken } from "../../../lib/oauth";
 
 const ZOTERO_API = "https://api.zotero.org";
 
@@ -637,7 +638,7 @@ const handler = createMcpHandler((server) => {
 }, {
   serverInfo: {
     name: "Zotero Cloud",
-    version: "0.6.0",
+    version: "0.7.0",
   },
 });
 
@@ -664,10 +665,22 @@ async function protectedHandler(request: Request) {
     return new Response("MCP endpoint is not configured", { status: 503 });
   }
 
-  if (!sameToken(providedToken(request), expected)) {
+  const token = providedToken(request);
+  const fromHeader = !new URL(request.url).searchParams.has("token");
+  // Two accepted credentials: the static MCP_ACCESS_TOKEN (legacy ?token= / Bearer),
+  // or an OAuth 2.1 access token issued by /oauth/token for this resource (header only).
+  const authorized = token !== "" && (sameToken(token, expected) || (fromHeader && verifyAccessToken(request, token)));
+
+  if (!authorized) {
+    const challenge = [
+      'Bearer realm="Zotero Cloud"',
+      `resource_metadata="${resourceMetadataUrl(request)}"`,
+      'scope="zotero:read"',
+      ...(token ? ['error="invalid_token"'] : []),
+    ].join(", ");
     return new Response("Unauthorized", {
       status: 401,
-      headers: { "Cache-Control": "no-store" },
+      headers: { "Cache-Control": "no-store", "WWW-Authenticate": challenge },
     });
   }
 
