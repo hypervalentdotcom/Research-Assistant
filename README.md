@@ -1,139 +1,167 @@
-# Research Assistant (MCP)
+# Research Assistant
 
-Private MCP research assistant deployed on Vercel: it searches the open scholarly literature and the user's Zotero Cloud library, links the two, and can add references to Zotero.
+## Disclaimer
 
-The only write operations are `zotero_add` (creates items, tagged `assistant-added`) and `zotero_trash` (moves to the Zotero trash only items carrying an `assistant-` tag, never a permanent delete), and it stays disabled unless `ZOTERO_WRITE_API_KEY` is set. No Google Drive features. The previous Drive experiment is preserved separately on the `drive-experiment` branch.
+Research Assistant is provided "as is", with no warranty of any kind. It reads
+open scholarly databases and your own Zotero library; it is a research shortcut,
+not a substitute for checking the original papers before you cite them.
 
-## Literature tools (open APIs only)
+This MCP server was vibe-coded with AI coding agents.
 
-- `lit_search`: searches OpenAlex and Europe PMC, merged and de-duplicated by DOI, with year range, open-access filter and sort (relevance, cited, recent). Each result says whether it is already in Zotero (`in_zotero`).
-- `lit_get`: full record for one DOI (Crossref + OpenAlex + Europe PMC), abstract, citation count, open access status, reference in Angewandte Chemie style, `in_zotero`.
-- `lit_citations`: citation graph from OpenAlex, `citing` (later works) or `references` (works it cites), flagged with `in_zotero`.
-- `lit_open_access`: legal open access copies from Unpaywall, and the full text when the article is open access in Europe PMC or the Springer Nature open access collection (CC BY).
-- `substance_info`: PubChem record from a name, CAS, SMILES, InChIKey or CID: identifiers, masses, properties, melting/boiling point, density, GHS hazard statements.
-- `zotero_trash`: moves an article added by the assistant (tag `assistant-*`) to the Zotero trash; refuses anything else.
-- `zotero_add`: adds DOIs to the Zotero library (metadata from Crossref), optionally in a collection and with tags. Skips DOIs already present.
-- `lit_sources`: active sources, keys set, and disabled sources with the reason.
+**Feel free to use it, modify it, and share it however you like (MIT licence).**
 
-Licensed databases are deliberately not wired: Elsevier (Scopus, ScienceDirect), Wiley TDM and Web of Science terms forbid passing their content through a third-party LLM; Springer Nature subscribed content is unclear (only the CC BY open access API is used); NIST WebBook has no API; SciFinder-n and Reaxys have no API access yet. They appear as disabled slots in `lit_sources`.
+## Research Assistant - Installation Guide
 
-## Zotero tools
+Each user deploys **their own instance** on Vercel, with their own keys.
+Nothing is shared with anyone else. Allow about 15 minutes. You need a
+[GitHub](https://github.com/signup) account, a [Vercel](https://vercel.com/signup)
+account (free Hobby plan, personal use) and a [Zotero](https://www.zotero.org/user/register)
+account with your library synced.
 
-- `search`: searches Zotero metadata, notes, and indexed full text using `qmode=everything`.
-- `fetch`: retrieves one Zotero item, its metadata, abstract, and indexed full text from child attachments when available.
-- `fetch_pdf`: returns the original stored Zotero PDF through a short-lived signed download URL. This is read-only and optional; it does not upload anywhere.
-- `cite`: formatted bibliography entries or in-text citations for up to 50 items, in any CSL style (default `angewandte-chemie`).
-- `get_annotations`: the user's PDF annotations (highlighted text, comment, page, colour) and child notes for an item.
-- `list_collections` / `list_collection_items`: browse collections and their items, most recently added first.
-- `lookup_doi`: checks whether a DOI is already in the library (matches the DOI field, `Extra`, or a doi.org URL).
+Prefer to be guided by an AI? Paste the content of
+[INSTALL_WITH_AI.md](INSTALL_WITH_AI.md) into Claude, ChatGPT or a coding agent.
+Never paste your keys into a chat: you type them into Vercel yourself.
 
-For normal research/context use, ChatGPT should use `search` first and then `fetch` on the relevant item. `fetch` is the tool that provides the article text context when Zotero has indexed the attachment.
+1. Create a Zotero key at <https://www.zotero.org/settings/keys> → **Create new
+   private key**. Tick **Allow library access**, leave write access unticked.
+   The same page shows your numeric **user ID** ("Your user ID for use in API
+   calls is …"). Keep both aside.
+2. Generate a random access token on your computer: `openssl rand -hex 32`
+   (macOS, Linux, Git Bash) or, in PowerShell 7,
+   `[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))`.
+3. Choose a login password of at least 12 characters. You will type it once
+   when you add the connector.
+4. Click the button below, connect GitHub, and fill in the five variables:
 
-## Requirements
+   [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fhypervalentdotcom%2FResearch-Assistant&project-name=research-assistant&repository-name=research-assistant&env=ZOTERO_API_KEY,ZOTERO_USER_ID,MCP_ACCESS_TOKEN,OAUTH_PASSWORD,CONTACT_EMAIL&envDescription=Zotero%20key%20%28read-only%29%20and%20user%20ID%3B%20random%20access%20token%20%2864%20hex%20characters%29%3B%20login%20password%20%2812%2B%20characters%29%3B%20your%20e-mail%20for%20Unpaywall.%20See%20the%20guide.&envLink=https%3A%2F%2Fgithub.com%2Fhypervalentdotcom%2FResearch-Assistant%23research-assistant---installation-guide)
 
-- Node.js 20+
-- A Zotero Web API key with read-only access to the target library
-- The numeric Zotero User ID
+   | Variable | Value |
+   | --- | --- |
+   | `ZOTERO_API_KEY` | the Zotero key from step 1 |
+   | `ZOTERO_USER_ID` | your Zotero user ID from step 1 |
+   | `MCP_ACCESS_TOKEN` | the token from step 2 |
+   | `OAUTH_PASSWORD` | the password from step 3 |
+   | `CONTACT_EMAIL` | your e-mail (required by Unpaywall, also sent to Crossref) |
 
-## Environment variables
+5. When the deployment is done, open the project in Vercel and note its
+   production domain (**Domains**, like `research-assistant-xxxx.vercel.app`).
+   Opening `https://YOUR-DOMAIN/api/mcp` in a browser should answer 401: that
+   is expected, it needs a login.
+6. Add the connector in your AI client:
+   - **Claude**: Settings → Connectors → **Add custom connector**, URL
+     `https://YOUR-DOMAIN/api/mcp`, then **Connect** and type your password on
+     the login page that opens.
+   - **ChatGPT**: Settings → Apps & Connectors (developer mode) → **Create**,
+     same URL, OAuth, same password.
+   - Any other MCP client: same URL with OAuth, or the header
+     `Authorization: Bearer <MCP_ACCESS_TOKEN>`.
 
-Create these variables in Vercel. Never commit them to GitHub.
+   The login lasts 90 days and renews itself on each use.
+7. Recommended: get a free OpenAlex key at <https://openalex.org/settings/api>
+   and add it in Vercel (Settings → Environment Variables) as
+   `OPENALEX_API_KEY`, then redeploy (Deployments → ⋯ → Redeploy). Without it,
+   OpenAlex only allows a tiny shared budget.
 
-```text
-ZOTERO_API_KEY=your_read_only_key
-ZOTERO_USER_ID=your_numeric_user_id
-MCP_ACCESS_TOKEN=at_least_32_random_characters
-```
+Optional variables, added the same way (then redeploy):
 
-Generate the access token with `openssl rand -hex 32`. Without it, `/api/mcp` answers 503 (fail closed).
+| Variable | Use |
+| --- | --- |
+| `ZOTERO_WRITE_API_KEY` | Second Zotero key **with** write access. Enables `zotero_add` (adds items, tagged `assistant-added`) and `zotero_trash` (moves to the Zotero trash only items tagged `assistant-*`, never a permanent delete). |
+| `SPRINGER_API_KEY` | Free key from <https://dev.springernature.com>: full text of Springer Nature open access articles. |
+| `OAUTH_SECRET` | Signing key for OAuth tokens, 32+ characters (default: derived from `MCP_ACCESS_TOKEN`). |
+| `PUBLIC_BASE_URL` | Your custom domain, if you use one. |
 
-Optional for OAuth:
+All variables are listed in [.env.example](.env.example).
 
-```text
-OAUTH_PASSWORD=login_password_at_least_12_chars   # default: MCP_ACCESS_TOKEN
-OAUTH_SECRET=at_least_32_random_characters        # default: derived from MCP_ACCESS_TOKEN
-```
+### How it works:
 
-Optional:
+Ask your assistant in plain language: "find recent papers on photoredox C–H
+arylation", "is this DOI already in my Zotero?", "add these three papers to my
+collection X", "give me the hazards of 2-bromopyridine". The assistant picks the
+right tool, and every literature result tells you whether the paper is already
+in your Zotero library.
 
-```text
-PUBLIC_BASE_URL=https://your-production-domain.example
-```
+**NB:** Troubleshooting:
 
-Literature tools:
+- 503 "MCP endpoint is not configured": `MCP_ACCESS_TOKEN` is missing or
+  shorter than 32 characters.
+- Zotero tools fail: check `ZOTERO_API_KEY`, `ZOTERO_USER_ID`, and that the
+  key has **Allow library access**.
+- After any variable change, redeploy and check that the latest deployment is
+  the production one.
+- Password leaked or forgotten: change `OAUTH_PASSWORD` and
+  `MCP_ACCESS_TOKEN` in Vercel, redeploy, reconnect the connector.
+- To get updates, merge this repository into your copy (add it as
+  `upstream`), or redeploy from scratch.
 
-```text
-CONTACT_EMAIL=you@example.org          # required by Unpaywall, also sent to Crossref (polite pool)
-OPENALEX_API_KEY=...                   # free key from openalex.org/settings/api ($1/day budget; without it a tiny shared budget)
-SPRINGER_API_KEY=...                   # optional, free key from dev.springernature.com (open access full text)
-ZOTERO_WRITE_API_KEY=...               # optional, Zotero key with write access, enables zotero_add
-```
+## Short description
 
-## Local development
+An MCP server that turns Claude, ChatGPT or any MCP client into a literature
+assistant: it searches the open scholarly literature (OpenAlex, Europe PMC,
+Crossref, Unpaywall, PubChem, Springer Nature open access) and your Zotero
+library, links the two, formats citations, and can add references to Zotero.
 
-```bash
+### Features:
+
+- `lit_search`: OpenAlex + Europe PMC search, merged and de-duplicated by DOI,
+  with year range, open access filter and sort (relevance, cited, recent)
+- `lit_get`: full record for one DOI (Crossref + OpenAlex + Europe PMC),
+  abstract, citation count, open access status, formatted reference
+- `lit_citations`: citation graph (citing works or references)
+- `lit_open_access`: legal open access copies (Unpaywall) and full text from
+  Europe PMC or Springer Nature open access
+- `substance_info`: PubChem record from a name, CAS, SMILES, InChIKey or CID:
+  identifiers, properties, melting/boiling point, density, GHS statements
+- `search` / `fetch`: Zotero metadata, notes and indexed full text
+- `fetch_pdf`: the stored Zotero PDF through a short-lived signed link
+- `cite`: bibliography or in-text citations in any CSL style (default
+  Angewandte Chemie)
+- `get_annotations`: your PDF highlights, comments and notes
+- `list_collections` / `list_collection_items`: browse collections
+- `lookup_doi`: is this DOI already in the library?
+- `zotero_add`: add DOIs to Zotero (optional, off without a write key)
+- `zotero_trash`: move an assistant-added article (tag `assistant-*`) to the Zotero trash; refuses anything else
+- `lit_sources`: active and disabled sources
+- Every literature result is flagged `in_zotero`
+- `skills/research-assistant/SKILL.md`: an optional skill (Agent Skills format)
+  describing the working method: Zotero first, `in_zotero` flags, Angewandte
+  citations, open access full text only, no invented references, confirmation
+  before `zotero_add`. Import it in Claude or ChatGPT (skills) next to the
+  connector.
+- OAuth 2.1 login (PKCE, dynamic client registration), fail-closed without a
+  token, no tracking or analytics
+
+Licensed databases are deliberately not wired: Elsevier (Scopus,
+ScienceDirect), Wiley TDM and Web of Science terms forbid passing their content
+through a third-party LLM; only the CC BY open access part of Springer Nature
+is used; SciFinder-n and Reaxys have no API access.
+
+## Development
+
+```sh
 npm install
-npm run dev
+cp .env.example .env.local   # fill in your own values, never commit it
+npm run dev                  # MCP endpoint: http://localhost:3000/api/mcp
 ```
-
-The MCP endpoint is:
-
-```text
-http://localhost:3000/api/mcp
-```
-
-## Deploy to Vercel from GitHub
-
-1. Import this GitHub repository into Vercel.
-2. Keep the framework preset on Next.js / auto-detect.
-3. Do not set a custom Output Directory.
-4. Add `ZOTERO_API_KEY` and `ZOTERO_USER_ID` under Project Settings > Environment Variables.
-5. Enable them for Production (and Preview if desired).
-6. Deploy or redeploy.
-
-The production MCP endpoint is expected at:
-
-```text
-https://YOUR-VERCEL-DOMAIN/api/mcp
-```
-
-## Connect a client
-
-### OAuth (recommended)
-
-Add the plain URL, without token, as a custom connector in Claude or ChatGPT:
-
-```text
-https://YOUR-VERCEL-DOMAIN/api/mcp
-```
-
-The client discovers the OAuth server, registers itself and opens a login page. The password is `OAUTH_PASSWORD` if set, otherwise `MCP_ACCESS_TOKEN`. Access tokens last 1 hour and are renewed silently with a refresh token (90 days, renewed on each use), so the login is a one-time step.
-
-Endpoints (MCP authorization spec, OAuth 2.1 with PKCE S256 and dynamic client registration):
-
-- `/.well-known/oauth-protected-resource/api/mcp` (RFC 9728)
-- `/.well-known/oauth-authorization-server` (RFC 8414), also served at `/.well-known/openid-configuration`
-- `/oauth/register` (RFC 7591), `/oauth/authorize`, `/oauth/token`
-
-The server is stateless: clients, codes and tokens are HMAC-signed with a key derived from `OAUTH_SECRET`, or from `MCP_ACCESS_TOKEN` when unset. Rotating that secret revokes every OAuth client and token at once. OAuth access tokens are only accepted in the `Authorization` header.
-
-### Static token (legacy, still supported)
-
-```text
-https://YOUR-VERCEL-DOMAIN/api/mcp?token=YOUR_MCP_ACCESS_TOKEN
-```
-
-or `Authorization: Bearer YOUR_MCP_ACCESS_TOKEN`. Any request without a valid credential gets 401 with a `WWW-Authenticate` header pointing to the OAuth metadata.
-
-Suggested app name: **Research Assistant**.
-
-After changing MCP tools or metadata, refresh/re-analyze the app in ChatGPT so it reloads the latest descriptors.
 
 ## Security
 
-- Keep the GitHub repository private.
-- Keep `ZOTERO_API_KEY` only in Vercel environment variables.
-- Prefer a dedicated Zotero key with read-only library access.
-- Revoke and replace any API key that has been shared in plaintext.
-- Production `main` only writes to Zotero through `zotero_add` and `zotero_trash` (the latter limited to `assistant-` tagged items), and only when `ZOTERO_WRITE_API_KEY` is set. Use a separate key for it, so the main key can stay read-only.
-- `/api/mcp` requires `MCP_ACCESS_TOKEN`. Treat a `?token=` connector URL as a password; rotate the token in Vercel if it leaks. Prefer OAuth.
+- Secrets live only in Vercel environment variables, never in the repository.
+- Use a read-only Zotero key; keep the write key separate.
+- `/api/mcp` refuses every request without a valid OAuth token or
+  `MCP_ACCESS_TOKEN` (legacy `?token=` URL or Bearer header). Treat a
+  `?token=` URL as a password and prefer OAuth.
+- Revoke and replace any key that was shared in plain text.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). External services (OpenAlex, Crossref, Europe PMC,
+Unpaywall, PubChem, Springer Nature, Zotero) apply their own terms when
+accessed.
+
+Tech stack: Next.js (App Router), TypeScript, mcp-handler, Zod, Vercel
+Functions.
+
+---
+
+*Last updated: December 5, 2026*
