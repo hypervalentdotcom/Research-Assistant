@@ -122,6 +122,11 @@ library, links the two, formats citations, and can add references to Zotero.
 - `zotero_add`: add DOIs to Zotero (optional, off without a write key)
 - `lit_sources`: active and disabled sources
 - Every literature result is flagged `in_zotero`
+- `skills/research-assistant/SKILL.md`: an optional skill (Agent Skills format)
+  describing the working method: Zotero first, `in_zotero` flags, Angewandte
+  citations, open access full text only, no invented references, confirmation
+  before `zotero_add`. Import it in Claude or ChatGPT (skills) next to the
+  connector.
 - OAuth 2.1 login (PKCE, dynamic client registration), fail-closed without a
   token, no tracking or analytics
 
