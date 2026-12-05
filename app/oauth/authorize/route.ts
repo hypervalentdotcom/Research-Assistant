@@ -17,7 +17,9 @@ const pageHeaders = {
   "Content-Type": "text/html; charset=utf-8",
   "Cache-Control": "no-store",
   "X-Frame-Options": "DENY",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+  // No form-action: browsers apply it to the redirect that follows the POST,
+  // which would block the hop back to the client's redirect_uri.
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
   "Referrer-Policy": "no-referrer",
 };
 
@@ -123,7 +125,7 @@ export async function POST(request: Request) {
   }
 
   const expected = loginPassword()!;
-  if (!constantTimeEqual(form.get("password") || "", expected)) {
+  if (!constantTimeEqual((form.get("password") || "").trim(), expected)) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     return loginForm(pending, client.client_name || "Un client MCP", "Mot de passe incorrect.");
   }
