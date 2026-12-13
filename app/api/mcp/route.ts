@@ -1210,7 +1210,7 @@ function registerResearchTools(server: any) {
     {
       title: "Undo a Zotero Write",
       description:
-        "Undo one write operation by its op_id (returned by every write tool; omit op_id to list recent ones). Restores the previous values, moves items the operation created to the Zotero trash and removes collections it created if still empty. Refuses objects changed since, so later edits are never lost. Journal kept 90 days.",
+        "Undo one write operation by its op_id (returned by every write tool; omit op_id to list recent ones). Restores the previous field values and removes only the tags, collections and links the operation added; moves items it created to the Zotero trash; removes collections it created if still empty. A field changed again since is left as is, so later edits are never lost. Journal kept 90 days.",
       inputSchema: z.object({ op_id: z.string().max(40).optional(), dry_run: dryRun }),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: true },
     },

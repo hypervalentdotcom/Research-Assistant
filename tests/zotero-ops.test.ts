@@ -171,6 +171,21 @@ describe("item updates", () => {
     assert.equal(fake.items.get(key)!.data.pages, "3-4");
   });
 
+  test("undo out of order: removes only what the operation added, keeps later edits", async () => {
+    const coll = fake.addCollection("Lit");
+    const key = fake.addItem(article({ tags: [{ tag: "mine" }] }));
+    const first = await updateItems(client, journal, { items: [{ id: key, add_tags: ["a"], add_collections: [coll], fields: { pages: "1-2" } }] });
+    await updateItems(client, journal, { items: [{ id: key, add_tags: ["b"] }] });
+    fake.touchItem(key, { volume: "7" });
+    const undo = await undoOperation(client, journal, { op_id: first.op_id! });
+    assert.deepEqual(undo.conflicts, []);
+    const data = fake.items.get(key)!.data;
+    assert.deepEqual(data.tags.map((t: any) => t.tag), ["mine", "b"]);
+    assert.deepEqual(data.collections, []);
+    assert.equal(data.pages, "");
+    assert.equal(data.volume, "7");
+  });
+
   test("partial batch failure is reported per item", async () => {
     const ok = fake.addItem(article());
     const result = await updateItems(client, journal, { items: [{ id: ok, add_tags: ["t"] }, { id: "ZZZZZZZZ", add_tags: ["t"] }, { id: ok, add_collections: ["Nope"] }] });
