@@ -66,7 +66,8 @@ Optional variables, added the same way (then redeploy):
 
 | Variable | Use |
 | --- | --- |
-| `ZOTERO_WRITE_API_KEY` | Second Zotero key **with** write access. Enables `zotero_add` (adds items, tagged `assistant-added`) and `zotero_trash` (moves to the Zotero trash only items tagged `assistant-*`, never a permanent delete). |
+| `ZOTERO_WRITE_API_KEY` | Second Zotero key **with** write access (tick *Allow library access*, *Allow notes access*, *Allow write access*; file uploads need write access). Enables the `zotero_*` write tools. `lit_sources` shows the key's real permissions. |
+| `BLOB_READ_WRITE_TOKEN` | Set automatically when you connect a **private** Vercel Blob store to the project (Storage → Create → Blob → Private). Holds the undo journal; without it, tools that modify existing items or collections refuse to write (dry runs still work). |
 | `SPRINGER_API_KEY` | Free key from <https://dev.springernature.com>: full text of Springer Nature open access articles. |
 | `OAUTH_SECRET` | Signing key for OAuth tokens, 32+ characters (default: derived from `MCP_ACCESS_TOKEN`). |
 | `PUBLIC_BASE_URL` | Your custom domain, if you use one. |
@@ -119,8 +120,17 @@ library, links the two, formats citations, and can add references to Zotero.
 - `get_annotations`: your PDF highlights, comments and notes
 - `list_collections` / `list_collection_items`: browse collections
 - `lookup_doi`: is this DOI already in the library?
-- `zotero_add`: add DOIs to Zotero (optional, off without a write key)
-- `zotero_trash`: move an assistant-added article (tag `assistant-*`) to the Zotero trash; refuses anything else
+- `zotero_add`: add DOIs (or `PMID:`) to Zotero; DOIs already in the library
+  are never duplicated but filed in the collection and tagged as asked
+- `zotero_collections`: create nested collections from a path (idempotent),
+  rename or move collections (refuses clashes and cycles)
+- `zotero_update_items`: batch edits: fill empty metadata fields, add tags,
+  add to collections, link related items
+- `zotero_add_note`: add a Markdown reading note to an item (no duplicates)
+- `zotero_attach_pdf`: attach a legal open access PDF (Unpaywall) to an item
+- `zotero_undo`: undo a write by its `op_id` (journal kept 90 days)
+- `zotero_overview`: most used tags and duplicate DOIs (read-only)
+- `zotero_trash`: move an assistant-added article (tag `assistant-added`) to the Zotero trash; refuses anything else
 - `lit_sources`: active and disabled sources
 - Every literature result is flagged `in_zotero`
 - `skills/research-assistant/SKILL.md`: an optional skill (Agent Skills format)
@@ -136,12 +146,37 @@ ScienceDirect), Wiley TDM and Web of Science terms forbid passing their content
 through a third-party LLM; only the CC BY open access part of Springer Nature
 is used; SciFinder-n and Reaxys have no API access.
 
+### Zotero write tools: guarantees
+
+- **Nothing is deleted.** Only `zotero_trash` (assistant-added items, to the
+  Zotero trash) and `zotero_undo` (the assistant's own creations) remove
+  anything.
+- **Nothing is overwritten silently.** Tags, collections and related items are
+  merged. A metadata field that already has a value is replaced only when the
+  call names it in `overwrite`; the old value is returned.
+- **Concurrent edits are safe.** Every update carries the object's Zotero
+  version; on a conflict (412) the object is read again and the additive change
+  re-applied once, otherwise reported.
+- **Undo.** Every write returns an `op_id`; the state before is journaled in a
+  private Vercel Blob store. `zotero_undo` restores it, and refuses objects
+  changed since, so a later edit is never lost.
+- **Idempotent.** Re-running a call creates no duplicates (collections by path,
+  articles by normalised DOI over the whole library, notes by content).
+- `dry_run` previews any write. Batches are split in groups of 50 (Zotero's
+  limit), 429/503 are retried after `Retry-After`, and results list created,
+  updated, unchanged / already present items and per-item errors.
+- Multi-agent setups: letting only the coordinator write is a rule in the
+  agents' instructions, not a technical restriction. Every client connected
+  with this server's credentials can call the write tools; to make an agent
+  truly read-only, don't set `ZOTERO_WRITE_API_KEY` on its deployment.
+
 ## Development
 
 ```sh
 npm install
 cp .env.example .env.local   # fill in your own values, never commit it
 npm run dev                  # MCP endpoint: http://localhost:3000/api/mcp
+npm test                     # write tools against an in-memory fake Zotero API
 ```
 
 ## Security
