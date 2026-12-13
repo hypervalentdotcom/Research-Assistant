@@ -811,8 +811,10 @@ export async function attachPdf(client: ZoteroClient, journal: Journal | null, d
 
   const doi = itemDois(parent)[0];
   if (!doi) return { status: "error", id: input.id, error: "the item has no DOI; cannot look for a legal open access copy" };
-  const record = await deps.unpaywall(doi).catch(() => null);
-  const extra = deps.extraCandidates ? await deps.extraCandidates(doi).catch(() => []) : [];
+  const [record, extra] = await Promise.all([
+    deps.unpaywall(doi).catch(() => null),
+    deps.extraCandidates ? deps.extraCandidates(doi).catch(() => [] as PdfCandidate[]) : Promise.resolve([] as PdfCandidate[]),
+  ]);
   const candidates = [...extra, ...rankPdfCandidates(record).filter((c) => !extra.some((e) => e.url === c.url))];
   if (!candidates.length) return { status: "not_available", id: input.id, doi, oa_status: record?.oa_status ?? "closed", error: "no legal open access PDF found (Unpaywall)" };
   if (dryRun) return { status: "would_attach", id: input.id, doi, candidates };

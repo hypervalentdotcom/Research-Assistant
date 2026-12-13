@@ -524,6 +524,13 @@ export function sourceStatus() {
   };
 }
 
+// DOI -> PMCID through Europe PMC "lite" search (much faster than "core").
+export async function europePmcPmcidByDoi(doi: string): Promise<string | null> {
+  const params = new URLSearchParams({ query: `DOI:"${doi}"`, format: "json", resultType: "lite" });
+  const data = await getJson(`${EPMC}/search?${params}`, {}, TIMEOUT_MS);
+  return data?.resultList?.result?.[0]?.pmcid ?? null;
+}
+
 // PMID -> DOI through Europe PMC (MEDLINE source).
 export async function europePmcDoiByPmid(pmid: string): Promise<string | null> {
   const params = new URLSearchParams({ query: `EXT_ID:${pmid} AND SRC:MED`, format: "json", resultType: "lite" });
