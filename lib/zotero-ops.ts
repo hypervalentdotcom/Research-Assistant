@@ -34,7 +34,52 @@ const KEY = /^[A-Z0-9]{8}$/;
 
 // ---------- Journal ----------
 
-export type JournalChange = { kind: "item" | "collection"; key: string; version_after?: number; before: Record<string, unknown> };
+export type JournalChange = {
+  kind: "item" | "collection";
+  key: string;
+  version_after?: number;
+  before: Record<string, unknown>;
+  // Values written by the operation (scalar fields) and elements it added (tags, collections, related item URIs).
+  // With them, undo works field by field: an unrelated later edit does not block it.
+  after?: Record<string, unknown>;
+  added?: { tags?: string[]; collections?: string[]; related?: string[] };
+};
+
+const ARRAY_FIELDS = new Set(["tags", "collections", "relations"]);
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? "") === JSON.stringify(b ?? "");
+
+// Inverse of an item change against the item's current state. Returns the patch and the fields that
+// were changed again since (left alone).
+export function planItemUndo(change: JournalChange, data: any, userId: string) {
+  const patch: Record<string, unknown> = {};
+  const kept: string[] = [];
+  for (const [field, before] of Object.entries(change.before)) {
+    if (ARRAY_FIELDS.has(field)) continue;
+    if (same(data?.[field], change.after?.[field])) patch[field] = before;
+    else if (!same(data?.[field], before)) kept.push(field);
+  }
+  const added = change.added ?? {};
+  if (added.tags?.length) {
+    const tags = (data?.tags ?? []).filter((tag: any) => !added.tags!.includes(String(tag?.tag)));
+    if (tags.length !== (data?.tags ?? []).length) patch.tags = tags;
+  }
+  if (added.collections?.length) {
+    const collections = (data?.collections ?? []).filter((key: string) => !added.collections!.includes(key));
+    if (collections.length !== (data?.collections ?? []).length) patch.collections = collections;
+  }
+  if (added.related?.length) {
+    const relations = { ...(data?.relations ?? {}) };
+    const uris = added.related.map((key) => itemUri(userId, key));
+    const list = relationList(relations["dc:relation"]);
+    const next = list.filter((uri) => !uris.includes(uri));
+    if (next.length !== list.length) {
+      if (next.length) relations["dc:relation"] = next;
+      else delete relations["dc:relation"];
+      patch.relations = relations;
+    }
+  }
+  return { patch, kept };
+}
 export type JournalEntry = {
   op_id: string;
   at: string;
@@ -389,7 +434,15 @@ export async function updateItems(
         unchanged.push(report(plan));
         return;
       }
-      entry.changed.push({ kind: "item", key: plan.key, version_after: outcome.version, before: plan.before });
+      const after = Object.fromEntries(Object.keys(plan.before).filter((f) => !ARRAY_FIELDS.has(f)).map((f) => [f, plan.patch[f]]));
+      entry.changed.push({
+        kind: "item",
+        key: plan.key,
+        version_after: outcome.version,
+        before: plan.before,
+        after,
+        added: { tags: plan.tags_added, collections: plan.collections_added, related: plan.related_added },
+      });
       updated.push(report(plan));
     });
     if (!conflicts.length) break;
@@ -635,6 +688,14 @@ export async function undoOperation(client: ZoteroClient, journal: Journal | nul
       errors.push({ id: change.key, error: "no longer exists" });
       continue;
     }
+    if (change.kind === "item" && (change.after || change.added)) {
+      const { patch, kept } = planItemUndo(change, current.data, client.userId);
+      if (kept.length) conflicts.push({ id: change.key, error: `fields changed again since, left as they are: ${kept.join(", ")}` });
+      if (!Object.keys(patch).length) continue;
+      const currentState = Object.fromEntries(Object.keys(patch).map((field) => [field, current.data?.[field] ?? ""]));
+      itemWrites.push({ key: change.key, kind: "restore", object: { key: change.key, version: current.version, ...patch }, before: currentState });
+      continue;
+    }
     if (change.version_after !== undefined && current.version !== change.version_after) {
       conflicts.push({ id: change.key, error: `changed since this operation (version ${change.version_after} → ${current.version}); not restored, to keep the later change` });
       continue;
@@ -725,6 +786,8 @@ export function rankPdfCandidates(unpaywallRecord: any): PdfCandidate[] {
 
 export type AttachDeps = {
   unpaywall: (doi: string) => Promise<any>;
+  // Optional extra legal sources tried first (e.g. PMC Open Access subset).
+  extraCandidates?: (doi: string) => Promise<PdfCandidate[]>;
   download: (url: string) => Promise<{ bytes: Uint8Array; contentType: string } | null>;
   uploadFetch?: (url: string, init: RequestInit) => Promise<Response>;
 };
@@ -748,13 +811,14 @@ export async function attachPdf(client: ZoteroClient, journal: Journal | null, d
 
   const doi = itemDois(parent)[0];
   if (!doi) return { status: "error", id: input.id, error: "the item has no DOI; cannot look for a legal open access copy" };
-  const record = await deps.unpaywall(doi);
-  const candidates = rankPdfCandidates(record);
+  const record = await deps.unpaywall(doi).catch(() => null);
+  const extra = deps.extraCandidates ? await deps.extraCandidates(doi).catch(() => []) : [];
+  const candidates = [...extra, ...rankPdfCandidates(record).filter((c) => !extra.some((e) => e.url === c.url))];
   if (!candidates.length) return { status: "not_available", id: input.id, doi, oa_status: record?.oa_status ?? "closed", error: "no legal open access PDF found (Unpaywall)" };
   if (dryRun) return { status: "would_attach", id: input.id, doi, candidates };
 
   const tried: { url: string; error: string }[] = [];
-  for (const candidate of candidates.slice(0, 3)) {
+  for (const candidate of candidates.slice(0, 4)) {
     let file: { bytes: Uint8Array; contentType: string } | null = null;
     try {
       file = await deps.download(candidate.url);

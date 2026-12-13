@@ -158,8 +158,9 @@ is used; SciFinder-n and Reaxys have no API access.
   version; on a conflict (412) the object is read again and the additive change
   re-applied once, otherwise reported.
 - **Undo.** Every write returns an `op_id`; the state before is journaled in a
-  private Vercel Blob store. `zotero_undo` restores it, and refuses objects
-  changed since, so a later edit is never lost.
+  private Vercel Blob store. `zotero_undo` restores the old field values and
+  removes only the tags, collections and links that operation added; a field
+  edited again since is left alone, so a later edit is never lost.
 - **Idempotent.** Re-running a call creates no duplicates (collections by path,
   articles by normalised DOI over the whole library, notes by content).
 - `dry_run` previews any write. Batches are split in groups of 50 (Zotero's
