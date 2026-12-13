@@ -725,6 +725,8 @@ export function rankPdfCandidates(unpaywallRecord: any): PdfCandidate[] {
 
 export type AttachDeps = {
   unpaywall: (doi: string) => Promise<any>;
+  // Optional extra legal sources tried first (e.g. PMC Open Access subset).
+  extraCandidates?: (doi: string) => Promise<PdfCandidate[]>;
   download: (url: string) => Promise<{ bytes: Uint8Array; contentType: string } | null>;
   uploadFetch?: (url: string, init: RequestInit) => Promise<Response>;
 };
@@ -748,13 +750,14 @@ export async function attachPdf(client: ZoteroClient, journal: Journal | null, d
 
   const doi = itemDois(parent)[0];
   if (!doi) return { status: "error", id: input.id, error: "the item has no DOI; cannot look for a legal open access copy" };
-  const record = await deps.unpaywall(doi);
-  const candidates = rankPdfCandidates(record);
+  const record = await deps.unpaywall(doi).catch(() => null);
+  const extra = deps.extraCandidates ? await deps.extraCandidates(doi).catch(() => []) : [];
+  const candidates = [...extra, ...rankPdfCandidates(record).filter((c) => !extra.some((e) => e.url === c.url))];
   if (!candidates.length) return { status: "not_available", id: input.id, doi, oa_status: record?.oa_status ?? "closed", error: "no legal open access PDF found (Unpaywall)" };
   if (dryRun) return { status: "would_attach", id: input.id, doi, candidates };
 
   const tried: { url: string; error: string }[] = [];
-  for (const candidate of candidates.slice(0, 3)) {
+  for (const candidate of candidates.slice(0, 4)) {
     let file: { bytes: Uint8Array; contentType: string } | null = null;
     try {
       file = await deps.download(candidate.url);

@@ -7,6 +7,7 @@ import {
   downloadFile,
   europePmcByDoi,
   europePmcDoiByPmid,
+  pmcOpenAccessPdf,
   europePmcFullText,
   europePmcSearch,
   formatAngewandte,
@@ -764,6 +765,14 @@ function zoteroItemFromCrossref(message: any, collectionId?: string, tags: strin
   }
 }
 
+// PMC Open Access subset first: official, licensed, and downloadable from a server (publishers often block).
+async function pmcCandidates(doi: string) {
+  const record = await europePmcByDoi(doi);
+  if (!record?.pmcid) return [];
+  const pdf = await pmcOpenAccessPdf(record.pmcid);
+  return pdf ? [{ url: pdf.url, version: pdf.version, license: pdf.license, host_type: "repository", source: "pmc-oa" }] : [];
+}
+
 function registerResearchTools(server: any) {
   server.registerTool(
     "lit_search",
@@ -1178,7 +1187,7 @@ function registerResearchTools(server: any) {
     {
       title: "Attach a Legal Open Access PDF",
       description:
-        "For items with a DOI and no PDF yet, find a legal open access copy (Unpaywall; version of record with licence first), download it and store it as the item's PDF in Zotero. Never uses paywalled or unofficial sources. Status per item: attached, already_present, not_available or error.",
+        "For items with a DOI and no PDF yet, find a legal open access copy (PMC Open Access subset, then Unpaywall; version of record with licence first), download it and store it as the item's PDF in Zotero. Never uses paywalled or unofficial sources. Status per item: attached, already_present, not_available or error.",
       inputSchema: z.object({ ids: z.array(itemKeySchema).min(1).max(5), dry_run: dryRun }),
       annotations: writeTool,
     },
@@ -1187,7 +1196,7 @@ function registerResearchTools(server: any) {
       const results = [];
       for (const id of ids as string[]) {
         try {
-          results.push(await attachPdf(client, journal(), { unpaywall, download: downloadFile }, { id, dry_run }));
+          results.push(await attachPdf(client, journal(), { unpaywall, download: downloadFile, extraCandidates: pmcCandidates }, { id, dry_run }));
         } catch (error: any) {
           results.push({ status: "error", id, error: error.message });
         }

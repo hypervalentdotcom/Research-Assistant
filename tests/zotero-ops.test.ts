@@ -280,6 +280,19 @@ describe("PDF attachment", () => {
     assert.equal(fake.items.get(result.attachment_id)!.data.deleted, 1);
   });
 
+  test("extra legal sources (PMC OA) are tried before Unpaywall; Unpaywall failure tolerated", async () => {
+    const key = fake.addItem(article({ DOI: "10.1000/pmc" }));
+    const tried: string[] = [];
+    const result: any = await attachPdf(client, journal, {
+      unpaywall: async () => { throw new Error("down"); },
+      extraCandidates: async () => [{ url: "https://pmc.test/a.pdf", version: "publishedVersion", license: "CC BY", source: "pmc-oa" }],
+      download: async (url: string) => { tried.push(url); return { bytes: pdf, contentType: "binary/octet-stream" }; },
+      uploadFetch: fake.fetch as any,
+    }, { id: key });
+    assert.equal(result.status, "attached");
+    assert.deepEqual(tried, ["https://pmc.test/a.pdf"]);
+  });
+
   test("HTML instead of PDF, closed access, no files permission", async () => {
     const key = fake.addItem(article({ DOI: "10.1000/x" }));
     const html = new TextEncoder().encode("<html>");

@@ -564,3 +564,21 @@ export async function downloadFile(url: string, maxBytes = 40 * 1024 * 1024): Pr
   }
   return { bytes, contentType: response.headers.get("content-type") || "" };
 }
+
+// PMC Open Access subset on AWS (official NLM open data, s3://pmc-oa-opendata): direct PDF of OA articles,
+// with an explicit licence. Publisher sites often refuse server downloads; this source does not.
+const PMC_OA = "https://pmc-oa-opendata.s3.amazonaws.com";
+
+export async function pmcOpenAccessPdf(pmcid: string): Promise<{ url: string; license?: string; version: string } | null> {
+  const id = pmcid.toUpperCase().startsWith("PMC") ? pmcid.toUpperCase() : `PMC${pmcid}`;
+  if (!/^PMC\d+$/.test(id)) return null;
+  let found: any = null;
+  for (let version = 1; version <= 5; version++) {
+    const response = await fetch(`${PMC_OA}/metadata/${id}.${version}.json`, { cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!response.ok) break;
+    found = await response.json();
+  }
+  const pdf = typeof found?.pdf_url === "string" ? found.pdf_url.match(/^s3:\/\/pmc-oa-opendata\/([^?]+)/)?.[1] : null;
+  if (!pdf || found?.is_retracted) return null;
+  return { url: `${PMC_OA}/${pdf}`, license: found.license_code || undefined, version: found.is_manuscript ? "acceptedVersion" : "publishedVersion" };
+}
