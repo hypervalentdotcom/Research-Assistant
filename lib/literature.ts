@@ -523,3 +523,44 @@ export function sourceStatus() {
     ],
   };
 }
+
+// PMID -> DOI through Europe PMC (MEDLINE source).
+export async function europePmcDoiByPmid(pmid: string): Promise<string | null> {
+  const params = new URLSearchParams({ query: `EXT_ID:${pmid} AND SRC:MED`, format: "json", resultType: "lite" });
+  const data = await getJson(`${EPMC}/search?${params}`, {}, SLOW_TIMEOUT_MS);
+  const doi = data?.resultList?.result?.[0]?.doi;
+  return doi ? normalizeDoi(String(doi)) : null;
+}
+
+// Downloads a file for zotero_attach_pdf: https only, 30 s timeout, 40 MB cap.
+export async function downloadFile(url: string, maxBytes = 40 * 1024 * 1024): Promise<{ bytes: Uint8Array; contentType: string } | null> {
+  if (!/^https:\/\//i.test(url)) return null;
+  const response = await fetch(url, {
+    headers: { "User-Agent": UA, Accept: "application/pdf,*/*;q=0.5" },
+    redirect: "follow",
+    cache: "no-store",
+    signal: AbortSignal.timeout(SLOW_TIMEOUT_MS),
+  });
+  if (!response.ok || !response.body) throw new Error(`${new URL(url).host} ${response.status}`);
+  if (Number(response.headers.get("content-length")) > maxBytes) throw new Error("file larger than 40 MB");
+  const reader = response.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new Error("file larger than 40 MB");
+    }
+    parts.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.length;
+  }
+  return { bytes, contentType: response.headers.get("content-type") || "" };
+}

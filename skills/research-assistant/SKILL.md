@@ -1,6 +1,6 @@
 ---
 name: research-assistant
-description: Method for literature research with the Research Assistant MCP server (Zotero library + open scholarly sources + PubChem). Use for finding papers, checking whether a reference is in Zotero, citing in Angewandte style, reading open access full texts, looking up substance data (CAS, GHS), or saving articles to Zotero.
+description: Method for literature research with the Research Assistant MCP server (Zotero library + open scholarly sources + PubChem). Use for finding papers, checking whether a reference is in Zotero, citing in Angewandte style, reading open access full texts, looking up substance data (CAS, GHS), or saving, filing, tagging and annotating articles in Zotero.
 ---
 
 # Research Assistant: working method
@@ -26,9 +26,20 @@ This skill describes how to use the Research Assistant MCP tools, not their para
 
 Use `substance_info` for identifiers (CAS, SMILES, InChIKey), formula, properties and GHS statements. The GHS list is aggregated by PubChem and can be broader than a supplier's safety data sheet: for handling decisions, tell the user to check the SDS of the actual product. For bioactivity, use a dedicated source (e.g. ChEMBL) rather than this server.
 
-## Saving to Zotero
+## Writing to Zotero
 
-`zotero_add` writes to the user's library. **Ask for confirmation first**, listing the DOIs (with titles) and proposing a collection (from `list_collections`) and tags. Call it only after the user agrees, and report what was added or skipped as duplicate.
+Zotero is the user's single, canonical library: organise with collections, subcollections and tags, never a parallel list elsewhere.
+
+- **Only on the user's request**, or within a task they explicitly delegated (e.g. "build and file the bibliography for chapter 2"). For anything beyond a few items, show the plan first.
+- **Add**: `zotero_add` (DOI or `PMID:`). An article already present is never duplicated: it is filed and tagged as asked (`already_present`).
+- **Organise**: `zotero_collections` creates nested paths (`Thèse/Chapitre 2/Ligands`) without duplicates, renames, moves. `zotero_update_items` adds tags and collections (keeps existing ones), links related items, fills empty metadata fields.
+- **Tags**: reuse the user's vocabulary (`zotero_overview`) before creating a new tag.
+- **Metadata**: fill empty fields only. Correct a non-empty field only when the source is authoritative (Crossref record for the DOI) and the user agreed, by naming it in `overwrite`; report old and new value.
+- **Notes**: `zotero_add_note` for reading notes or analyses, in Markdown, separating what the paper says from your interpretation. Existing notes are never edited.
+- **PDFs**: `zotero_attach_pdf` only attaches legal open access copies. If `not_available`, say so; never look for the PDF elsewhere.
+- **Safety**: use `dry_run` before renaming or moving collections and before batches of more than ~10 items. Report each result's created / updated / already present / errors, and the `op_id`. A mistake is undone with `zotero_undo(op_id)`.
+- **Never delete.** `zotero_trash` only on explicit request, and only for items tagged `assistant-added`.
+- **Multi-agent**: only the coordinating agent writes; sub-agents stay read-only and return proposals. This is a behavioural rule: the tools do not enforce it.
 
 ## Limits to state honestly
 

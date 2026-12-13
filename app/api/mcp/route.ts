@@ -4,7 +4,9 @@ import { z } from "zod";
 import {
   type Work,
   crossrefByDoi,
+  downloadFile,
   europePmcByDoi,
+  europePmcDoiByPmid,
   europePmcFullText,
   europePmcSearch,
   formatAngewandte,
@@ -20,7 +22,21 @@ import {
   springerOpenAccessFullText,
   unpaywall,
 } from "../../../lib/literature";
+import { journalFromEnv } from "../../../lib/journal";
 import { resourceMetadataUrl, verifyAccessToken } from "../../../lib/oauth";
+import { ZoteroClient, normalizeDoi as canonicalDoi, toCollectionRows } from "../../../lib/zotero";
+import {
+  ASSISTANT_TAG,
+  addNotes,
+  attachPdf,
+  duplicateDois,
+  findByDoi,
+  manageCollections,
+  newOpId,
+  expireDoiIndex,
+  undoOperation,
+  updateItems,
+} from "../../../lib/zotero-ops";
 
 const ZOTERO_API = "https://api.zotero.org";
 
@@ -203,22 +219,9 @@ function htmlToText(html: string) {
     .trim();
 }
 
+// Lenient form for user input (errors are reported by the tools); canonical form when it is a DOI.
 function normalizeDoi(value: string) {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/^(https?:\/\/)?(dx\.)?doi\.org\//, "")
-    .replace(/^doi:\s*/, "");
-}
-
-function itemDois(item: any) {
-  const data = item?.data ?? {};
-  const found: string[] = [];
-  if (typeof data.DOI === "string" && data.DOI) found.push(normalizeDoi(data.DOI));
-  const extra = typeof data.extra === "string" ? data.extra : "";
-  for (const match of extra.matchAll(/DOI:\s*(\S+)/gi)) found.push(normalizeDoi(match[1]));
-  if (typeof data.url === "string" && /doi\.org\//i.test(data.url)) found.push(normalizeDoi(data.url));
-  return found;
+  return canonicalDoi(value) ?? value.trim().toLowerCase();
 }
 
 function itemSummary(userId: string, item: any) {
@@ -654,46 +657,37 @@ const handler = createMcpHandler((server) => {
 }, {
   serverInfo: {
     name: "Research Assistant",
-    version: "0.8.1",
+    version: "0.9.0",
   },
 });
 
-// Zotero quick search does not index the DOI field, so DOIs are matched against the library itself.
-// One bounded scan (newest first, max 1000 top-level items) is cached for a short time and shared by all
-// lookups, to stay far below Zotero's rate limit.
-let doiIndexCache: { userId: string; at: number; entries: Map<string, any[]> } | null = null;
-let doiIndexPending: Promise<Map<string, any[]>> | null = null;
-
-async function loadDoiIndex(userId: string) {
-  if (doiIndexCache && doiIndexCache.userId === userId && Date.now() - doiIndexCache.at < 15_000) return doiIndexCache.entries;
-  if (doiIndexPending) return doiIndexPending;
-  doiIndexPending = (async () => {
-    const entries = new Map<string, any[]>();
-    for (let start = 0; start < 1000; start += 100) {
-      const params = new URLSearchParams({ sort: "dateAdded", direction: "desc", limit: "100", start: String(start) });
-      const items: any[] = await zoteroJson(`/users/${encodeURIComponent(userId)}/items/top?${params.toString()}`);
-      for (const item of items) for (const doi of new Set(itemDois(item))) entries.set(doi, [...(entries.get(doi) ?? []), item]);
-      if (items.length < 100) break;
-    }
-    doiIndexCache = { userId, at: Date.now(), entries };
-    return entries;
-  })().finally(() => {
-    doiIndexPending = null;
-  });
-  return doiIndexPending;
+// Zotero quick search does not index the DOI field, so DOIs are matched against an index of the whole library
+// (lib/zotero-ops.ts: one full scan, then incremental refreshes with `since=`).
+function readClient() {
+  const { apiKey, userId } = env();
+  return new ZoteroClient({ apiKey, userId });
 }
 
-async function findDoiInZotero(userId: string, doi: string) {
-  const index = await loadDoiIndex(userId);
-  return index.get(doi) ?? [];
+function writeClient() {
+  const { userId } = env();
+  const apiKey = process.env.ZOTERO_WRITE_API_KEY;
+  if (!apiKey) throw new Error("Writing to Zotero is disabled: ZOTERO_WRITE_API_KEY is not set on the server.");
+  return new ZoteroClient({ apiKey, userId });
+}
+
+async function findDoiInZotero(_userId: string, doi: string) {
+  const client = readClient();
+  const keys = await findByDoi(client, doi);
+  if (!keys.length) return [];
+  const items = await client.getItems(keys);
+  return keys.map((key) => items.get(key)).filter((item) => item && !item.data?.deleted);
 }
 
 // Marks which works are already in the user's Zotero library (by DOI). Failures leave the flag unset.
 async function flagInZotero<T extends { doi?: string }>(works: T[], max = 15) {
   const out = works.map((work) => ({ ...work, in_zotero: undefined as boolean | undefined, zotero_id: undefined as string | undefined }));
-  let userId: string;
   try {
-    ({ userId } = env());
+    env();
   } catch {
     return out;
   }
@@ -701,9 +695,9 @@ async function flagInZotero<T extends { doi?: string }>(works: T[], max = 15) {
     out.slice(0, max).map(async (work) => {
       if (!work.doi) return;
       try {
-        const matches = await findDoiInZotero(userId, work.doi);
-        work.in_zotero = matches.length > 0;
-        work.zotero_id = matches[0]?.key;
+        const keys = await findByDoi(readClient(), normalizeDoi(work.doi));
+        work.in_zotero = keys.length > 0;
+        work.zotero_id = keys[0];
       } catch {
         // Leave unknown.
       }
@@ -718,8 +712,7 @@ function truncate(text: string, max: number) {
 
 const doiSchema = z.string().min(3).max(300).describe("DOI, with or without https://doi.org/ prefix");
 
-// Every item created by zotero_add carries this tag; zotero_trash only touches items whose tag starts with "assistant-".
-const ASSISTANT_TAG = "assistant-added";
+// Every item created by zotero_add carries ASSISTANT_TAG ("assistant-added"); zotero_trash only touches those.
 
 const writeTool = {
   readOnlyHint: false,
@@ -986,82 +979,264 @@ function registerResearchTools(server: any) {
     },
   );
 
+  const journal = () => journalFromEnv();
+  const failText = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
+  const guarded = (fn: (args: any) => Promise<Record<string, unknown>>) => async (args: any) => {
+    try {
+      return jsonResult(await fn(args));
+    } catch (error: any) {
+      return failText(String(error?.message ?? error));
+    }
+  };
+  const collectionRef = z.string().min(1).max(300);
+  const dryRun = z.boolean().default(false).describe("Preview only: report what would change, write nothing");
+
   server.registerTool(
     "zotero_add",
     {
       title: "Add Articles to Zotero",
       description:
-        "Use this when the user asks to save one or more articles (by DOI) to their Zotero library, optionally into a collection (key from list_collections) and with tags. Metadata comes from Crossref. DOIs already in the library are skipped, never duplicated. Only call it on the user's request.",
+        "Save articles to the user's Zotero library by DOI (or 'PMID:123'), with metadata from Crossref. DOIs already in the library are never duplicated: they are reported as already_present and, if a collection or tags are given, filed and tagged too (existing tags and collections kept). Only on the user's request.",
       inputSchema: z.object({
-        dois: z.array(doiSchema).min(1).max(20),
-        collection_id: itemKeySchema.optional().describe("Collection key from list_collections"),
-        tags: z.array(z.string().min(1).max(100)).max(10).default([]),
+        dois: z.array(z.string().min(3).max(300)).min(1).max(50).describe("DOIs (any form) or 'PMID:<id>'"),
+        collection_id: itemKeySchema.optional().describe("Existing collection key"),
+        collection: z.string().min(1).max(300).optional().describe("Collection path like 'Thèse/Chapitre 1', created if missing (alternative to collection_id)"),
+        tags: z.array(z.string().min(1).max(100)).max(20).default([]),
       }),
       annotations: writeTool,
     },
-    async ({ dois, collection_id, tags }: any) => {
-      const { userId } = env();
-      const writeKey = process.env.ZOTERO_WRITE_API_KEY;
-      if (!writeKey) {
-        return {
-          isError: true,
-          content: [{ type: "text" as const, text: "Adding to Zotero is disabled: ZOTERO_WRITE_API_KEY is not set on the server." }],
-        };
-      }
+    guarded(async ({ dois, collection_id, collection, tags }: any) => {
+      const client = writeClient();
       const added: any[] = [];
-      const skipped: any[] = [];
+      const already_present: any[] = [];
       const failed: any[] = [];
+      const op_ids: string[] = [];
+      let collectionKey: string | undefined = collection_id;
+      if (!collectionKey && collection) {
+        const made = await manageCollections(client, journal(), { create: [collection] });
+        if (made.errors.length) throw new Error(`collection: ${made.errors[0].error}`);
+        collectionKey = (made.created.at(-1) ?? made.existing[0])?.id;
+        if (made.op_id) op_ids.push(made.op_id);
+      }
+      const seen = new Set<string>();
       const toCreate: { doi: string; item: any }[] = [];
-
+      const existing: { doi: string; key: string }[] = [];
       for (const raw of dois as string[]) {
-        const doi = normalizeDoi(raw);
-        if (toCreate.some((entry) => entry.doi === doi)) {
-          skipped.push({ doi, reason: "duplicate in this request" });
+        let doi: string | null;
+        const pmid = raw.trim().match(/^pmid:\s*(\d+)$/i)?.[1];
+        try {
+          doi = pmid ? await europePmcDoiByPmid(pmid) : canonicalDoi(raw);
+        } catch (error: any) {
+          failed.push({ input: raw, reason: `PMID lookup failed: ${error.message}` });
           continue;
         }
+        if (!doi) {
+          failed.push({ input: raw, reason: pmid ? "no DOI for this PMID in Europe PMC" : "not a valid DOI" });
+          continue;
+        }
+        if (seen.has(doi)) continue;
+        seen.add(doi);
         try {
-          const existing = await findDoiInZotero(userId, doi);
-          if (existing.length) {
-            skipped.push({ doi, reason: "already in Zotero", zotero_id: existing[0].key });
+          const keys = await findByDoi(client, doi);
+          if (keys.length) {
+            existing.push({ doi, key: keys[0] });
             continue;
           }
           const message = await crossrefByDoi(doi);
           if (!message) {
-            failed.push({ doi, reason: "DOI not found in Crossref" });
+            failed.push({ input: raw, doi, reason: "DOI not found in Crossref" });
             continue;
           }
-          toCreate.push({ doi, item: zoteroItemFromCrossref(message, collection_id, Array.from(new Set([...tags, ASSISTANT_TAG]))) });
+          toCreate.push({ doi, item: zoteroItemFromCrossref(message, collectionKey, Array.from(new Set([...tags, ASSISTANT_TAG]))) });
         } catch (error: any) {
-          failed.push({ doi, reason: error.message });
+          failed.push({ input: raw, doi, reason: error.message });
         }
       }
 
       if (toCreate.length) {
-        const response = await fetch(`${ZOTERO_API}/users/${encodeURIComponent(userId)}/items`, {
-          method: "POST",
-          headers: {
-            ...headers(writeKey),
-            "Content-Type": "application/json",
-            "Zotero-Write-Token": randomBytes(16).toString("hex"),
-          },
-          body: JSON.stringify(toCreate.map((entry) => entry.item)),
-          cache: "no-store",
+        const outcomes = await client.write("items", toCreate.map((entry) => entry.item));
+        const created: { kind: "item"; key: string; version_after?: number }[] = [];
+        outcomes.forEach((outcome, index) => {
+          const entry = toCreate[index];
+          if (outcome.status === "ok") {
+            added.push({ doi: entry.doi, zotero_id: outcome.key, title: entry.item.title });
+            created.push({ kind: "item", key: outcome.key, version_after: outcome.version });
+          } else failed.push({ doi: entry.doi, reason: outcome.status === "failed" ? outcome.message : "unchanged" });
         });
-        const body: any = await response.json().catch(() => null);
-        doiIndexCache = null;
-        if (!response.ok || !body) {
-          for (const entry of toCreate) failed.push({ doi: entry.doi, reason: `Zotero API ${response.status}` });
-        } else {
-          toCreate.forEach((entry, index) => {
-            const key = body.successful?.[index]?.key ?? body.success?.[index];
-            if (key) added.push({ doi: entry.doi, zotero_id: key, title: entry.item.title });
-            else failed.push({ doi: entry.doi, reason: JSON.stringify(body.failed?.[index] ?? "unknown error").slice(0, 300) });
-          });
+        expireDoiIndex();
+        const store = journal();
+        if (store && created.length) {
+          const op_id = newOpId();
+          await store.save({ op_id, at: new Date().toISOString(), tool: "zotero_add", created, changed: [] });
+          op_ids.push(op_id);
         }
       }
 
-      return jsonResult({ added, skipped, failed, collection_id: collection_id ?? null });
+      if (existing.length && (collectionKey || tags.length)) {
+        try {
+          const result = await updateItems(client, journal(), {
+            items: existing.map((entry) => ({ id: entry.key, add_tags: tags, add_collections: collectionKey ? [collectionKey] : [] })),
+          }, "zotero_add");
+          if (result.op_id) op_ids.push(result.op_id);
+          const byId = new Map<string, any>([...result.updated, ...result.unchanged].map((row: any) => [row.id, row]));
+          const errorsById = new Map(result.errors.map((row: any) => [row.id, row.error]));
+          for (const entry of existing) {
+            const row = byId.get(entry.key) ?? {};
+            already_present.push({
+              doi: entry.doi,
+              zotero_id: entry.key,
+              title: row.title,
+              tags_added: row.tags_added ?? [],
+              collections_added: row.collections_added ?? [],
+              ...(errorsById.has(entry.key) ? { error: errorsById.get(entry.key) } : {}),
+            });
+          }
+        } catch (error: any) {
+          for (const entry of existing) already_present.push({ doi: entry.doi, zotero_id: entry.key, error: `not filed/tagged: ${error.message}` });
+        }
+      } else {
+        for (const entry of existing) already_present.push({ doi: entry.doi, zotero_id: entry.key });
+      }
+
+      return { added, already_present, failed, collection_id: collectionKey ?? null, op_ids };
+    }),
+  );
+
+  server.registerTool(
+    "zotero_collections",
+    {
+      title: "Create, Rename or Move Zotero Collections",
+      description:
+        "Create collections from paths ('Thèse/Chapitre 1/Ligands': missing levels created, existing ones reused, never duplicated) and rename or move collections (parent_id null = top level). Refuses name clashes and cycles. Use dry_run first for any rename or move. Returns op_id for zotero_undo.",
+      inputSchema: z.object({
+        create: z.array(z.string().min(1).max(300)).max(50).optional(),
+        update: z
+          .array(z.object({ id: itemKeySchema, name: z.string().min(1).max(200).optional(), parent_id: itemKeySchema.nullable().optional() }))
+          .max(50)
+          .optional(),
+        dry_run: dryRun,
+      }),
+      annotations: writeTool,
     },
+    guarded(async (args: any) => manageCollections(writeClient(), journal(), args)),
+  );
+
+  server.registerTool(
+    "zotero_update_items",
+    {
+      title: "Update Zotero Items (metadata, tags, collections, related)",
+      description:
+        "Batch edit existing items (up to 100). Additive: add_tags and add_collections (key or path) keep existing ones; add_related links items both ways. fields fills only EMPTY fields; a non-empty field is replaced only if named in overwrite (old value returned in fields_changed, kept ones in fields_kept). Field names are Zotero's (title, date, volume, pages, DOI, abstractNote, publicationTitle, creators…). Retries version conflicts. Use dry_run for large changes. Returns op_id for zotero_undo.",
+      inputSchema: z.object({
+        items: z
+          .array(
+            z.object({
+              id: itemKeySchema,
+              fields: z.record(z.string(), z.any()).optional(),
+              overwrite: z.array(z.string()).max(30).optional(),
+              add_tags: z.array(z.string().min(1).max(100)).max(30).optional(),
+              add_collections: z.array(collectionRef).max(20).optional(),
+              add_related: z.array(itemKeySchema).max(20).optional(),
+            }),
+          )
+          .min(1)
+          .max(100),
+        dry_run: dryRun,
+      }),
+      annotations: writeTool,
+    },
+    guarded(async (args: any) => updateItems(writeClient(), journal(), args)),
+  );
+
+  server.registerTool(
+    "zotero_add_note",
+    {
+      title: "Add Notes to Zotero Items",
+      description:
+        "Add a child note (reading note, scientific analysis) to items. content is Markdown (headings, lists, bold, italics). Identical notes are not added twice. Existing notes are never edited. Notes are tagged assistant-note. Returns op_id for zotero_undo.",
+      inputSchema: z.object({
+        notes: z
+          .array(
+            z.object({
+              parent_id: itemKeySchema,
+              title: z.string().max(300).optional(),
+              content: z.string().min(1).max(100_000),
+              tags: z.array(z.string().min(1).max(100)).max(20).optional(),
+            }),
+          )
+          .min(1)
+          .max(20),
+        dry_run: dryRun,
+      }),
+      annotations: writeTool,
+    },
+    guarded(async (args: any) => addNotes(writeClient(), journal(), args)),
+  );
+
+  server.registerTool(
+    "zotero_attach_pdf",
+    {
+      title: "Attach a Legal Open Access PDF",
+      description:
+        "For items with a DOI and no PDF yet, find a legal open access copy (Unpaywall; version of record with licence first), download it and store it as the item's PDF in Zotero. Never uses paywalled or unofficial sources. Status per item: attached, already_present, not_available or error.",
+      inputSchema: z.object({ ids: z.array(itemKeySchema).min(1).max(5), dry_run: dryRun }),
+      annotations: writeTool,
+    },
+    guarded(async ({ ids, dry_run }: any) => {
+      const client = writeClient();
+      const results = [];
+      for (const id of ids as string[]) {
+        try {
+          results.push(await attachPdf(client, journal(), { unpaywall, download: downloadFile }, { id, dry_run }));
+        } catch (error: any) {
+          results.push({ status: "error", id, error: error.message });
+        }
+      }
+      return { results };
+    }),
+  );
+
+  server.registerTool(
+    "zotero_undo",
+    {
+      title: "Undo a Zotero Write",
+      description:
+        "Undo one write operation by its op_id (returned by every write tool; omit op_id to list recent ones). Restores the previous values, moves items the operation created to the Zotero trash and removes collections it created if still empty. Refuses objects changed since, so later edits are never lost. Journal kept 90 days.",
+      inputSchema: z.object({ op_id: z.string().max(40).optional(), dry_run: dryRun }),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: true },
+    },
+    guarded(async ({ op_id, dry_run }: any) => {
+      const store = journal();
+      if (!op_id) {
+        if (!store || !("recent" in store)) throw new Error("Undo journal not configured.");
+        return { recent: await (store as any).recent(20) };
+      }
+      return undoOperation(writeClient(), store, { op_id, dry_run });
+    }),
+  );
+
+  server.registerTool(
+    "zotero_overview",
+    {
+      title: "Zotero Tags and Duplicates",
+      description:
+        "Read-only: the user's most used tags (reuse them instead of inventing synonyms) and the DOIs present more than once in the library.",
+      inputSchema: z.object({
+        include: z.array(z.enum(["tags", "duplicates"])).min(1).default(["tags", "duplicates"]),
+        limit: z.number().int().min(1).max(500).default(100).describe("Max tags"),
+      }),
+      annotations: readOnly,
+    },
+    guarded(async ({ include, limit }: any) => {
+      const client = readClient();
+      const out: Record<string, unknown> = {};
+      if (include.includes("tags")) {
+        const rows: any[] = await client.get(`${client.prefix}/tags?sort=numItems&direction=desc&limit=${limit}`);
+        out.tags = rows.map((row) => ({ tag: row.tag, items: row?.meta?.numItems ?? null })).filter((row) => !row.tag.startsWith("assistant-"));
+      }
+      if (include.includes("duplicates")) out.duplicate_dois = await duplicateDois(client);
+      return out;
+    }),
   );
 
   server.registerTool(
@@ -1069,35 +1244,31 @@ function registerResearchTools(server: any) {
     {
       title: "Move an Assistant-Added Article to the Zotero Trash",
       description:
-        "Use this only when the user asks to delete an article that this assistant added (via zotero_add). It moves the item to the Zotero trash (recoverable, never a permanent delete) and refuses any item without a tag starting with 'assistant-' (zotero_add adds 'assistant-added'). Other library items cannot be touched.",
+        "Use this only when the user asks to delete an article that this assistant added (via zotero_add). It moves the item to the Zotero trash (recoverable, never a permanent delete) and refuses any item without the 'assistant-added' tag. Other library items cannot be touched.",
       inputSchema: z.object({ item_id: itemKeySchema.describe("Item key from search or zotero_add") }),
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: true },
     },
-    async ({ item_id }: any) => {
-      const { userId } = env();
-      const writeKey = process.env.ZOTERO_WRITE_API_KEY;
-      const fail = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
-      if (!writeKey) return fail("Trashing is disabled: ZOTERO_WRITE_API_KEY is not set on the server.");
-      const url = `${ZOTERO_API}/users/${encodeURIComponent(userId)}/items/${encodeURIComponent(item_id)}`;
-      const got = await fetch(url, { headers: headers(writeKey), cache: "no-store" });
-      if (!got.ok) return fail(`Item not found (Zotero API ${got.status}).`);
-      const item: any = await got.json().catch(() => null);
+    guarded(async ({ item_id }: any) => {
+      const client = writeClient();
+      const item = (await client.getItems([item_id])).get(item_id);
       const data = item?.data;
-      const version = data?.version ?? item?.version;
-      const tags: string[] = Array.isArray(data?.tags) ? data.tags.map((t: any) => String(t?.tag ?? "")) : [];
-      if (!data || data.itemType === "attachment" || data.itemType === "note") return fail("Only top-level articles can be trashed.");
-      if (!tags.some((t) => t.startsWith("assistant-"))) {
-        return fail("Refused: this item has no 'assistant-' tag, so it was not added by the assistant. Delete it in Zotero yourself.");
+      if (!data) throw new Error("Item not found.");
+      if (data.itemType === "attachment" || data.itemType === "note") throw new Error("Only top-level articles can be trashed.");
+      if (!(data.tags ?? []).some((t: any) => t?.tag === ASSISTANT_TAG)) {
+        throw new Error(`Refused: this item has no '${ASSISTANT_TAG}' tag, so it was not added by the assistant. Delete it in Zotero yourself.`);
       }
-      const patched = await fetch(url, {
-        method: "PATCH",
-        headers: { ...headers(writeKey), "Content-Type": "application/json", "If-Unmodified-Since-Version": String(version) },
-        body: JSON.stringify({ deleted: 1 }),
-        cache: "no-store",
-      });
-      if (!patched.ok) return fail(`Zotero API ${patched.status} while trashing.`);
-      return jsonResult({ trashed: item_id, title: data.title ?? null, recoverable: "Zotero trash" });
-    },
+      if (data.deleted) return { trashed: item_id, title: data.title ?? null, note: "already in the trash" };
+      const [outcome] = await client.write("items", [{ key: item_id, version: item.version, deleted: 1 }]);
+      if (outcome.status === "failed") throw new Error(outcome.message);
+      expireDoiIndex();
+      const store = journal();
+      let op_id: string | null = null;
+      if (store) {
+        op_id = newOpId();
+        await store.save({ op_id, at: new Date().toISOString(), tool: "zotero_trash", created: [], changed: [{ kind: "item", key: item_id, version_after: outcome.status === "ok" ? outcome.version : undefined, before: { deleted: 0 } }] });
+      }
+      return { trashed: item_id, title: data.title ?? null, recoverable: "Zotero trash", op_id };
+    }),
   );
 
   server.registerTool(
@@ -1109,7 +1280,21 @@ function registerResearchTools(server: any) {
       inputSchema: z.object({}),
       annotations: readOnly,
     },
-    async () => jsonResult(sourceStatus()),
+    async () => {
+      const status: any = sourceStatus();
+      // Real permissions of the write key (Zotero /keys/current), so missing Notes/Files rights are visible.
+      if (process.env.ZOTERO_WRITE_API_KEY) {
+        try {
+          const permissions = await writeClient().permissions();
+          const zotero = status.active.find((row: any) => row.id === "zotero");
+          zotero.write_key_permissions = { library: permissions.library, write: permissions.write, notes: permissions.notes, files: permissions.files };
+        } catch (error: any) {
+          status.zotero_permissions_error = String(error?.message ?? error);
+        }
+      }
+      status.undo_journal = process.env.BLOB_READ_WRITE_TOKEN ? "enabled (Vercel Blob, 90 days)" : "disabled: modifying existing objects is refused (BLOB_READ_WRITE_TOKEN not set)";
+      return jsonResult(status);
+    },
   );
 }
 
