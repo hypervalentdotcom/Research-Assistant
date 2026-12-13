@@ -7,6 +7,7 @@ import {
   downloadFile,
   europePmcByDoi,
   europePmcDoiByPmid,
+  europePmcPmcidByDoi,
   pmcOpenAccessPdf,
   europePmcFullText,
   europePmcSearch,
@@ -767,9 +768,9 @@ function zoteroItemFromCrossref(message: any, collectionId?: string, tags: strin
 
 // PMC Open Access subset first: official, licensed, and downloadable from a server (publishers often block).
 async function pmcCandidates(doi: string) {
-  const record = await europePmcByDoi(doi);
-  if (!record?.pmcid) return [];
-  const pdf = await pmcOpenAccessPdf(record.pmcid);
+  const pmcid = await europePmcPmcidByDoi(doi);
+  if (!pmcid) return [];
+  const pdf = await pmcOpenAccessPdf(pmcid);
   return pdf ? [{ url: pdf.url, version: pdf.version, license: pdf.license, host_type: "repository", source: "pmc-oa" }] : [];
 }
 
@@ -1188,19 +1189,27 @@ function registerResearchTools(server: any) {
       title: "Attach a Legal Open Access PDF",
       description:
         "For items with a DOI and no PDF yet, find a legal open access copy (PMC Open Access subset, then Unpaywall; version of record with licence first), download it and store it as the item's PDF in Zotero. Never uses paywalled or unofficial sources. Status per item: attached, already_present, not_available or error.",
-      inputSchema: z.object({ ids: z.array(itemKeySchema).min(1).max(5), dry_run: dryRun }),
+      inputSchema: z.object({ ids: z.array(itemKeySchema).min(1).max(5).describe("Several items are processed in parallel (2 at a time)"), dry_run: dryRun }),
       annotations: writeTool,
     },
     guarded(async ({ ids, dry_run }: any) => {
       const client = writeClient();
-      const results = [];
-      for (const id of ids as string[]) {
-        try {
-          results.push(await attachPdf(client, journal(), { unpaywall, download: downloadFile, extraCandidates: pmcCandidates }, { id, dry_run }));
-        } catch (error: any) {
-          results.push({ status: "error", id, error: error.message });
+      // Two at a time: keeps a 5-item call well under client timeouts without flooding Zotero (max 4 concurrent requests).
+      const list = ids as string[];
+      const results: any[] = new Array(list.length);
+      let next = 0;
+      const worker = async () => {
+        while (next < list.length) {
+          const index = next++;
+          const id = list[index];
+          try {
+            results[index] = await attachPdf(client, journal(), { unpaywall, download: downloadFile, extraCandidates: pmcCandidates }, { id, dry_run });
+          } catch (error: any) {
+            results[index] = { status: "error", id, error: error.message };
+          }
         }
-      }
+      };
+      await Promise.all([worker(), worker()]);
       return { results };
     }),
   );
